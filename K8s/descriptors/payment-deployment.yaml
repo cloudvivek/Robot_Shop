@@ -4,15 +4,18 @@ metadata:
   name: payment
   labels:
     service: payment
+    stage: prod
 spec:
   replicas: 1
   selector:
     matchLabels:
       service: payment
+      stage: prod
   template:
     metadata:
       labels:
         service: payment
+        stage: prod
     spec:
       containers:
       - name: payment
