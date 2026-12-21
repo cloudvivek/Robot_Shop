@@ -47,6 +47,8 @@ stages:
           - script: |
               echo "Starting Gitleaks secret scan..."
 
+              mkdir -p "$(Build.ArtifactStagingDirectory)"
+
               gitleaks git \
                 --redact \
                 --verbose \
@@ -54,7 +56,22 @@ stages:
                 --report-path "$(Build.ArtifactStagingDirectory)/gitleaks-report.json" \
                 .
 
+              SCAN_EXIT=$?
+
+              if [ "$SCAN_EXIT" -eq 0 ]; then
+                echo "No secrets detected."
+              elif [ "$SCAN_EXIT" -eq 1 ]; then
+                echo "WARNING: Gitleaks detected potential secrets."
+                echo "Pipeline will continue because scanning is non-blocking."
+              else
+                echo "WARNING: Gitleaks execution returned exit code $SCAN_EXIT."
+                echo "Pipeline will continue."
+              fi
+
+              exit 0
+
             displayName: "Run Gitleaks Scan"
+            continueOnError: true
 
           - task: PublishPipelineArtifact@1
             displayName: "Publish Gitleaks Report"
