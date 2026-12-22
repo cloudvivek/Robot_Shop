@@ -709,11 +709,40 @@ stages:
               print("Vulnerability findings do not automatically fail the pipeline.")
               PY
 
+              # ==========================================
+              # UPLOAD PROJECTS TO SNYK DASHBOARD
+              # ==========================================
+
+              echo "======================================"
+              echo "       SNYK PROJECT MONITORING"
+              echo "======================================"
+
+              echo "Uploading dependency snapshots to Snyk..."
+
+              MONITOR_EXIT=0
+
+              snyk monitor \
+                --all-projects \
+                "$(Build.SourcesDirectory)" || MONITOR_EXIT=$?
+
+              if [ "$MONITOR_EXIT" -ne 0 ]; then
+                echo "ERROR: Snyk project monitoring failed."
+                echo "Monitor exit code: $MONITOR_EXIT"
+                exit "$MONITOR_EXIT"
+              fi
+
+              echo "======================================"
+              echo "       SNYK MONITOR COMPLETED"
+              echo "======================================"
+
+              echo "Project snapshots uploaded successfully."
+              echo "Check your Snyk dashboard for monitored projects."
+
               echo "======================================"
               echo "          SNYK SCAN COMPLETED"
               echo "======================================"
 
-            displayName: "Run Snyk Open Source Scan"
+            displayName: "Run Snyk Scan and Upload Projects"
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
 
