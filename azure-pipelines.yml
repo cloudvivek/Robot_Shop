@@ -12,1035 +12,21 @@ pr:
 pool:
   name: DEVPOOL
 
-# SNYK_TOKEN and DEFECTDOJO_API_KEY are pipeline variables.
-# No Library variable group is required.
-
 stages:
 
   # ==========================================
-  # STAGE 1 - TRUFFLEHOG SECRET SCANNING
+  # STAGE 1 - BUILD ROBOT SHOP DOCKER IMAGES
   # ==========================================
 
-  - stage: TruffleHog
-    displayName: "Stage 1 - TruffleHog Secret Detection"
-
-    jobs:
-      - job: TruffleHogScan
-        displayName: "TruffleHog Security Scan"
-
-        steps:
-          - checkout: self
-            displayName: "Checkout Source Code"
-            fetchDepth: 0
-
-          - script: |
-              set -e
-
-              echo "======================================"
-              echo "       TRUFFLEHOG INFORMATION"
-              echo "======================================"
-
-              echo "Agent User:"
-              whoami
-
-              echo "TruffleHog Version:"
-              trufflehog --version
-
-              echo "Installation Path:"
-              which trufflehog
-
-            displayName: "Verify TruffleHog Installation"
-
-          - script: |
-              set -u
-              umask 077
-
-              ENV_FILE="$(Build.SourcesDirectory)/dev-env/dev.env"
-
-              RAW_DIR="$(Agent.TempDirectory)/trufflehog-raw"
-              FS_RAW="$RAW_DIR/filesystem.jsonl"
-              GIT_RAW="$RAW_DIR/git.jsonl"
-
-              REPORT_DIR="$(Build.ArtifactStagingDirectory)/TruffleHog"
-              SAFE_REPORT="$REPORT_DIR/trufflehog-report.jsonl"
-
-              mkdir -p "$RAW_DIR" "$REPORT_DIR"
-
-              rm -f "$FS_RAW" "$GIT_RAW" "$SAFE_REPORT"
-
-              trap 'rm -rf "$RAW_DIR"' EXIT
-
-              FS_EXIT=0
-              GIT_EXIT=0
-
-              echo "======================================"
-              echo "       FILESYSTEM SECRET SCAN"
-              echo "======================================"
-
-              if [ ! -f "$ENV_FILE" ]; then
-                echo "ERROR: dev-env/dev.env not found."
-                exit 1
-              fi
-
-              trufflehog filesystem \
-                "$ENV_FILE" \
-                --json \
-                --no-update \
-                --fail-on-scan-errors \
-                > "$FS_RAW" 2>/dev/null || FS_EXIT=$?
-
-              if [ "$FS_EXIT" -eq 0 ]; then
-                echo "Filesystem scan completed."
-              else
-                echo "ERROR: Filesystem scan execution failed."
-              fi
-
-              echo "======================================"
-              echo "       GIT HISTORY SECRET SCAN"
-              echo "======================================"
-
-              trufflehog git \
-                "file://$(Build.SourcesDirectory)" \
-                --json \
-                --no-update \
-                --fail-on-scan-errors \
-                > "$GIT_RAW" 2>/dev/null || GIT_EXIT=$?
-
-              if [ "$GIT_EXIT" -eq 0 ]; then
-                echo "Git history scan completed."
-              else
-                echo "ERROR: Git history scan execution failed."
-              fi
-
-              echo "======================================"
-              echo "       SANITIZING REPORTS"
-              echo "======================================"
-
-              python3 - "$FS_RAW" "$GIT_RAW" "$SAFE_REPORT" <<'PY'
-              import json
-              import os
-              import sys
-
-              fs_file, git_file, output_file = sys.argv[1:4]
-
-              allowed_fields = {
-                  "DetectorName",
-                  "DetectorType",
-                  "DecoderName",
-                  "DetectorDescription",
-                  "Redacted",
-                  "Verified",
-                  "SourceID",
-                  "SourceType",
-                  "SourceName",
-                  "SourceVersion",
-                  "Entropy",
-                  "Ts",
-                  "VerifiedAt"
-              }
-
-              allowed_metadata_keys = {
-                  "Data",
-                  "Git",
-                  "Filesystem",
-                  "file",
-                  "line",
-                  "commit"
-              }
-
-              def sanitize_metadata(value):
-                  if isinstance(value, dict):
-                      return {
-                          key: sanitize_metadata(item)
-                          for key, item in value.items()
-                          if key in allowed_metadata_keys
-                      }
-
-                  if isinstance(value, list):
-                      return [
-                          sanitize_metadata(item)
-                          for item in value
-                      ]
-
-                  return value
-
-              total = 0
-              filesystem_count = 0
-              git_count = 0
-
-              with open(output_file, "w") as output:
-                  for scan_type, source_file in [
-                      ("Filesystem", fs_file),
-                      ("Git History", git_file)
-                  ]:
-                      if not os.path.exists(source_file):
-                          continue
-
-                      with open(source_file, "r") as source:
-                          for line in source:
-                              if not line.strip():
-                                  continue
-
-                              try:
-                                  finding = json.loads(line)
-
-                                  safe_finding = {
-                                      key: value
-                                      for key, value in finding.items()
-                                      if key in allowed_fields
-                                  }
-
-                                  if "SourceMetadata" in finding:
-                                      safe_finding["SourceMetadata"] = (
-                                          sanitize_metadata(
-                                              finding["SourceMetadata"]
-                                          )
-                                      )
-
-                                  safe_finding["ScanType"] = scan_type
-
-                                  output.write(
-                                      json.dumps(safe_finding) + "\n"
-                                  )
-
-                                  total += 1
-
-                                  if scan_type == "Filesystem":
-                                      filesystem_count += 1
-                                  else:
-                                      git_count += 1
-
-                              except json.JSONDecodeError:
-                                  continue
-
-              print("Filesystem findings:", filesystem_count)
-              print("Git history findings:", git_count)
-              print("Total findings:", total)
-              print("Secret values excluded from report.")
-              PY
-
-              if [ "$FS_EXIT" -ne 0 ] || [ "$GIT_EXIT" -ne 0 ]; then
-                echo "One or more TruffleHog scans failed."
-                exit 1
-              fi
-
-              echo "Both TruffleHog scans completed successfully."
-              echo "Secret findings do not fail the pipeline."
-
-            displayName: "Run Filesystem and Git History Scans"
-
-          - task: PublishPipelineArtifact@1
-            displayName: "Publish TruffleHog Report"
-            condition: always()
-            inputs:
-              targetPath: "$(Build.ArtifactStagingDirectory)/TruffleHog"
-              artifact: "TruffleHog-Report"
-              publishLocation: "pipeline"
-
-
-  # ==========================================
-  # STAGE 2 - AZURE KEY VAULT
-  # ==========================================
-
-  - stage: KeyVault
-    displayName: "Stage 2 - Retrieve Secrets from Azure Key Vault"
-    dependsOn: TruffleHog
-    condition: succeeded()
-
-    jobs:
-      - job: RetrieveSecrets
-        displayName: "Retrieve AWS Credentials"
-
-        steps:
-          - task: AzureKeyVault@2
-            displayName: "Fetch AWS Credentials from Key Vault"
-            inputs:
-              azureSubscription: "sc-robotshop-keyvault"
-              KeyVaultName: "kv-robotshop-demo"
-              SecretsFilter: "AWS-ACCESS-KEY-ID,AWS-SECRET-ACCESS-KEY"
-              RunAsPreJob: false
-
-          - script: |
-              set -eu
-
-              echo "======================================"
-              echo "       KEY VAULT SECRET CHECK"
-              echo "======================================"
-
-              if [ -z "$AWS_ACCESS_KEY_ID" ]; then
-                echo "ERROR: AWS_ACCESS_KEY_ID was not retrieved."
-                exit 1
-              fi
-
-              if [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
-                echo "ERROR: AWS_SECRET_ACCESS_KEY was not retrieved."
-                exit 1
-              fi
-
-              echo "AWS Access Key ID: Retrieved successfully"
-              echo "AWS Secret Access Key: Retrieved successfully"
-
-              echo "KEY VAULT CHECK COMPLETED"
-
-            displayName: "Verify Key Vault Secrets"
-            env:
-              AWS_ACCESS_KEY_ID: $(AWS-ACCESS-KEY-ID)
-              AWS_SECRET_ACCESS_KEY: $(AWS-SECRET-ACCESS-KEY)
-
-
-  # ==========================================
-  # STAGE 3 - OPENGREP SAST SCANNING
-  # ==========================================
-
-  - stage: OpenGrep
-    displayName: "Stage 3 - OpenGrep SAST Security Scan"
-    dependsOn: KeyVault
-    condition: succeeded()
-
-    jobs:
-      - job: OpenGrepScan
-        displayName: "OpenGrep Source Code Analysis"
-
-        steps:
-          - script: |
-              set -e
-
-              echo "Agent User:"
-              whoami
-
-              echo "OpenGrep Version:"
-              opengrep --version
-
-              echo "Installation Path:"
-              which opengrep
-
-            displayName: "Verify OpenGrep Installation"
-
-          - script: |
-              set -u
-
-              REPORT_DIR="$(Build.ArtifactStagingDirectory)/OpenGrep"
-              REPORT_FILE="$REPORT_DIR/opengrep-report.json"
-
-              mkdir -p "$REPORT_DIR"
-              rm -f "$REPORT_FILE"
-
-              echo "Scanning Robot Shop source code..."
-
-              SCAN_EXIT=0
-
-              opengrep scan \
-                --config auto \
-                --json \
-                --output "$REPORT_FILE" \
-                "$(Build.SourcesDirectory)" || SCAN_EXIT=$?
-
-              if [ "$SCAN_EXIT" -ne 0 ]; then
-                echo "ERROR: OpenGrep scan execution failed."
-                exit "$SCAN_EXIT"
-              fi
-
-              if [ ! -s "$REPORT_FILE" ]; then
-                echo "ERROR: OpenGrep report was not generated."
-                exit 1
-              fi
-
-              python3 - "$REPORT_FILE" <<'PY'
-              import json
-              import sys
-
-              with open(sys.argv[1]) as report:
-                  data = json.load(report)
-
-              results = data.get("results", [])
-
-              print("Total findings:", len(results))
-              print("Errors:", len(data.get("errors", [])))
-
-              severity_count = {}
-
-              for finding in results:
-                  severity = finding.get("extra", {}).get(
-                      "severity", "UNKNOWN"
-                  )
-
-                  severity_count[severity] = (
-                      severity_count.get(severity, 0) + 1
-                  )
-
-              for severity, count in sorted(severity_count.items()):
-                  print(f"{severity}: {count}")
-
-              print("OpenGrep scan completed.")
-              print("Security findings do not automatically fail the pipeline.")
-              PY
-
-            displayName: "Run OpenGrep SAST Scan"
-
-          - task: PublishPipelineArtifact@1
-            displayName: "Publish OpenGrep SAST Report"
-            condition: always()
-            inputs:
-              targetPath: "$(Build.ArtifactStagingDirectory)/OpenGrep"
-              artifact: "OpenGrep-Report"
-              publishLocation: "pipeline"
-
-
-  # ==========================================
-  # STAGE 4 - GRYPE VULNERABILITY SCANNING
-  # ==========================================
-
-  - stage: Grype
-    displayName: "Stage 4 - Grype Vulnerability Scan"
-    dependsOn: OpenGrep
-    condition: succeeded()
-
-    jobs:
-      - job: GrypeScan
-        displayName: "Grype Filesystem Vulnerability Scan"
-
-        steps:
-          - script: |
-              set -e
-
-              echo "Agent User:"
-              whoami
-
-              echo "Grype Version:"
-              grype version
-
-              echo "Installation Path:"
-              which grype
-
-            displayName: "Verify Grype Installation"
-
-          - script: |
-              set -e
-
-              REPORT_DIR="$(Build.ArtifactStagingDirectory)/Grype"
-              REPORT_FILE="$REPORT_DIR/grype-report.json"
-
-              mkdir -p "$REPORT_DIR"
-              rm -f "$REPORT_FILE"
-
-              echo "Scanning Robot Shop source directory..."
-
-              grype "dir:$(Build.SourcesDirectory)" \
-                --output json \
-                --file "$REPORT_FILE"
-
-              if [ ! -s "$REPORT_FILE" ]; then
-                echo "ERROR: Grype JSON report was not generated."
-                exit 1
-              fi
-
-              python3 - "$REPORT_FILE" <<'PY'
-              import json
-              import sys
-
-              with open(sys.argv[1]) as report:
-                  data = json.load(report)
-
-              matches = data.get("matches", [])
-
-              print("Total vulnerabilities:", len(matches))
-
-              severity_count = {}
-
-              for match in matches:
-                  severity = (
-                      match.get("vulnerability", {})
-                      .get("severity", "UNKNOWN")
-                  )
-
-                  severity_count[severity] = (
-                      severity_count.get(severity, 0) + 1
-                  )
-
-              for severity, count in sorted(severity_count.items()):
-                  print(f"{severity}: {count}")
-
-              print("Grype scan completed.")
-              print("Vulnerability findings do not automatically fail the pipeline.")
-              PY
-
-            displayName: "Run Grype Vulnerability Scan"
-
-          - task: PublishPipelineArtifact@1
-            displayName: "Publish Grype JSON Report"
-            condition: always()
-            inputs:
-              targetPath: "$(Build.ArtifactStagingDirectory)/Grype"
-              artifact: "Grype-Report"
-              publishLocation: "pipeline"
-
-
-  # ==========================================
-  # STAGE 5 - SNYK REPOSITORY-WIDE SCANNING
-  # ==========================================
-
-  - stage: Snyk
-    displayName: "Stage 5 - Snyk Repository-Wide Dependency Scan"
-    dependsOn: Grype
-    condition: succeeded()
-
-    jobs:
-      - job: SnykScan
-        displayName: "Snyk Full Repository Dependency Analysis"
-
-        steps:
-          - script: |
-              set -e
-
-              echo "======================================"
-              echo "          SNYK INFORMATION"
-              echo "======================================"
-
-              whoami
-              snyk --version
-              which snyk
-
-            displayName: "Verify Snyk Installation"
-
-          - task: NodeTool@0
-            displayName: "Select Node.js 14"
-            inputs:
-              versionSpec: "14.x"
-              checkLatest: false
-
-          - script: |
-              set -e
-
-              echo "Node version:"
-              node --version
-
-              echo "NPM version:"
-              npm --version
-
-            displayName: "Verify Node.js and NPM"
-
-          - script: |
-              set -e
-
-              ROOT="$(Build.SourcesDirectory)"
-
-              echo "======================================"
-              echo "       NODE.JS DEPENDENCY SETUP"
-              echo "======================================"
-
-              for project in cart catalogue user
-              do
-                echo "--------------------------------------"
-                echo "Installing dependencies: $project"
-                echo "--------------------------------------"
-
-                cd "$ROOT/$project"
-
-                npm install --no-audit --no-fund
-              done
-
-              echo "All Node.js dependencies prepared."
-
-            displayName: "Prepare All Node.js Projects"
-
-          - script: |
-              set -e
-
-              ROOT="$(Build.SourcesDirectory)"
-
-              echo "======================================"
-              echo "       PYTHON DEPENDENCY SETUP"
-              echo "======================================"
-
-              python3 --version
-
-              python3 -m venv "$ROOT/.snyk-venv"
-
-              PYTHON="$ROOT/.snyk-venv/bin/python"
-
-              "$PYTHON" -m pip --version
-
-              "$PYTHON" -m pip install \
-                --upgrade pip setuptools wheel
-
-              echo "Preparing load-gen..."
-
-              "$PYTHON" -m pip install \
-                -r "$ROOT/load-gen/requirements.txt"
-
-              echo "Preparing payment..."
-
-              "$PYTHON" -m pip install \
-                -r "$ROOT/payment/requirements.txt"
-
-              echo "Python dependencies prepared."
-
-            displayName: "Prepare All Python Projects"
-
-          - script: |
-              set -e
-
-              ROOT="$(Build.SourcesDirectory)"
-
-              echo "======================================"
-              echo "       MAVEN DEPENDENCY SETUP"
-              echo "======================================"
-
-              java -version
-              mvn -version
-
-              echo "Resolving shipping Maven dependencies..."
-
-              mvn -B \
-                -f "$ROOT/shipping/pom.xml" \
-                dependency:tree \
-                -DskipTests
-
-              echo "Shipping Maven dependency resolution completed."
-
-            displayName: "Prepare Shipping Maven Dependencies"
-
-          - script: |
-              set -e
-
-              ROOT="$(Build.SourcesDirectory)"
-              PHP_DIR="$ROOT/ratings/html"
-
-              echo "======================================"
-              echo "       COMPOSER DEPENDENCY SETUP"
-              echo "======================================"
-
-              php --version
-              composer --version
-
-              cd "$PHP_DIR"
-
-              echo "Validating Composer manifest..."
-
-              composer validate --no-check-publish
-
-              echo "Generating temporary Composer lockfile..."
-
-              composer update \
-                --no-install \
-                --no-interaction \
-                --ignore-platform-req=php \
-                --no-scripts \
-                --no-plugins
-
-              if [ ! -s "$PHP_DIR/composer.lock" ]; then
-                echo "ERROR: Composer lockfile was not generated."
-                exit 1
-              fi
-
-              echo "Temporary Composer lockfile generated."
-              echo "It will not be committed to the repository."
-
-            displayName: "Prepare Ratings Composer Dependencies"
-
-          - script: |
-              set -e
-
-              ROOT="$(Build.SourcesDirectory)"
-
-              echo "======================================"
-              echo "       DEPENDENCY MANIFEST INVENTORY"
-              echo "======================================"
-
-              find "$ROOT" \
-                -type d \( \
-                  -name node_modules \
-                  -o -name .git \
-                  -o -name .snyk-venv \
-                  -o -name vendor \
-                  -o -name target \
-                \) -prune -o \
-                -type f \( \
-                  -name package.json \
-                  -o -name requirements.txt \
-                  -o -name pom.xml \
-                  -o -name composer.json \
-                \) -print | sort
-
-              echo "======================================"
-              echo "       EXPECTED PROJECTS"
-              echo "======================================"
-
-              echo "1. cart - Node.js"
-              echo "2. catalogue - Node.js"
-              echo "3. user - Node.js"
-              echo "4. load-gen - Python"
-              echo "5. payment - Python"
-              echo "6. shipping - Maven"
-              echo "7. ratings/html - Composer"
-
-            displayName: "Inventory Repository Dependency Projects"
-
-          - script: |
-              set -u
-
-              ROOT="$(Build.SourcesDirectory)"
-
-              REPORT_DIR="$(Build.ArtifactStagingDirectory)/Snyk"
-              REPORT_FILE="$REPORT_DIR/snyk-report.json"
-
-              mkdir -p "$REPORT_DIR"
-              rm -f "$REPORT_FILE"
-
-              echo "======================================"
-              echo "       SNYK REPOSITORY-WIDE SCAN"
-              echo "======================================"
-
-              echo "Scanning all supported dependency manifests."
-              echo "Detection depth: 10"
-
-              SCAN_EXIT=0
-
-              snyk test \
-                --all-projects \
-                --detection-depth=10 \
-                --json-file-output="$REPORT_FILE" \
-                "$ROOT" || SCAN_EXIT=$?
-
-              if [ "$SCAN_EXIT" -eq 1 ]; then
-                echo "WARNING: Snyk found dependency vulnerabilities."
-                echo "Findings are non-blocking."
-
-              elif [ "$SCAN_EXIT" -ne 0 ]; then
-                echo "ERROR: Snyk scan execution failed."
-                echo "Exit code: $SCAN_EXIT"
-                exit "$SCAN_EXIT"
-
-              else
-                echo "Snyk scan completed without reported vulnerabilities."
-              fi
-
-              if [ ! -s "$REPORT_FILE" ]; then
-                echo "ERROR: Snyk JSON report was not generated."
-                exit 1
-              fi
-
-              echo "======================================"
-              echo "       SNYK SCAN SUMMARY"
-              echo "======================================"
-
-              python3 - "$REPORT_FILE" <<'PY'
-              import json
-              import sys
-
-              with open(sys.argv[1]) as report:
-                  data = json.load(report)
-
-              projects = data if isinstance(data, list) else [data]
-
-              total_vulnerabilities = 0
-              severity_count = {}
-
-              for project in projects:
-                  if not isinstance(project, dict):
-                      continue
-
-                  vulnerabilities = project.get(
-                      "vulnerabilities", []
-                  )
-
-                  total_vulnerabilities += len(vulnerabilities)
-
-                  for vulnerability in vulnerabilities:
-                      severity = vulnerability.get(
-                          "severity", "unknown"
-                      ).upper()
-
-                      severity_count[severity] = (
-                          severity_count.get(severity, 0) + 1
-                      )
-
-              print("Project result entries:", len(projects))
-              print("Total vulnerabilities:", total_vulnerabilities)
-
-              for severity, count in sorted(severity_count.items()):
-                  print(f"{severity}: {count}")
-
-              print("--------------------------------------")
-              print("Detailed results are in snyk-report.json")
-              PY
-
-              echo "Snyk repository scan completed."
-
-            displayName: "Scan All Repository Dependencies"
-            env:
-              SNYK_TOKEN: $(SNYK_TOKEN)
-
-          - script: |
-              set -u
-
-              ROOT="$(Build.SourcesDirectory)"
-
-              echo "======================================"
-              echo "       SNYK DASHBOARD MONITOR"
-              echo "======================================"
-
-              echo "Uploading all discovered dependency projects..."
-
-              MONITOR_EXIT=0
-
-              snyk monitor \
-                --all-projects \
-                --detection-depth=10 \
-                "$ROOT" || MONITOR_EXIT=$?
-
-              if [ "$MONITOR_EXIT" -ne 0 ]; then
-                echo "WARNING: Snyk dashboard monitoring failed."
-                echo "Monitor exit code: $MONITOR_EXIT"
-                echo "Please inspect the Snyk CLI output."
-
-              else
-                echo "Snyk monitoring completed successfully."
-                echo "Check the Snyk dashboard for monitored projects."
-              fi
-
-              echo "======================================"
-              echo "       MONITOR STEP COMPLETED"
-              echo "======================================"
-
-            displayName: "Monitor All Projects in Snyk Dashboard"
-            env:
-              SNYK_TOKEN: $(SNYK_TOKEN)
-
-          - task: PublishPipelineArtifact@1
-            displayName: "Publish Snyk JSON Report"
-            condition: always()
-            inputs:
-              targetPath: "$(Build.ArtifactStagingDirectory)/Snyk"
-              artifact: "Snyk-Report"
-              publishLocation: "pipeline"
-
-
-  # ==========================================
-  # STAGE 6 - DEFECTDOJO REPORT IMPORT
-  # ==========================================
-
-  - stage: DefectDojo
-    displayName: "Stage 6 - Import Security Findings into DefectDojo"
-    dependsOn: Snyk
-    condition: succeeded()
-
-    jobs:
-      - job: ImportSecurityReports
-        displayName: "Import All Scanner Reports"
-
-        steps:
-          - task: DownloadPipelineArtifact@2
-            displayName: "Download TruffleHog Report"
-            inputs:
-              buildType: current
-              artifactName: TruffleHog-Report
-              targetPath: "$(Pipeline.Workspace)/DDReports/TruffleHog"
-
-          - task: DownloadPipelineArtifact@2
-            displayName: "Download OpenGrep Report"
-            inputs:
-              buildType: current
-              artifactName: OpenGrep-Report
-              targetPath: "$(Pipeline.Workspace)/DDReports/OpenGrep"
-
-          - task: DownloadPipelineArtifact@2
-            displayName: "Download Grype Report"
-            inputs:
-              buildType: current
-              artifactName: Grype-Report
-              targetPath: "$(Pipeline.Workspace)/DDReports/Grype"
-
-          - task: DownloadPipelineArtifact@2
-            displayName: "Download Snyk Report"
-            inputs:
-              buildType: current
-              artifactName: Snyk-Report
-              targetPath: "$(Pipeline.Workspace)/DDReports/Snyk"
-
-          # --------------------------------------
-          # VERIFY REPORTS
-          # --------------------------------------
-
-          - script: |
-              set -eu
-
-              REPORT_ROOT="$(Pipeline.Workspace)/DDReports"
-
-              echo "======================================"
-              echo "       DEFECTDOJO REPORT INVENTORY"
-              echo "======================================"
-
-              for REPORT in \
-                "$REPORT_ROOT/TruffleHog/trufflehog-report.jsonl" \
-                "$REPORT_ROOT/OpenGrep/opengrep-report.json" \
-                "$REPORT_ROOT/Grype/grype-report.json" \
-                "$REPORT_ROOT/Snyk/snyk-report.json"
-              do
-                if [ ! -s "$REPORT" ]; then
-                  echo "ERROR: Report missing or empty: $REPORT"
-                  exit 1
-                fi
-
-                echo "FOUND: $REPORT"
-                ls -lh "$REPORT"
-              done
-
-              echo "All four scanner reports downloaded successfully."
-
-            displayName: "Verify Downloaded Security Reports"
-
-          # --------------------------------------
-          # IMPORT REPORTS
-          # --------------------------------------
-
-          - script: |
-              set -euo pipefail
-
-              REPORT_ROOT="$(Pipeline.Workspace)/DDReports"
-
-              DD_URL="http://127.0.0.1:8080"
-              DD_ENGAGEMENT_ID="1"
-
-              RESPONSE_FILE="$(Agent.TempDirectory)/dd-import-response.json"
-
-              echo "======================================"
-              echo "       DEFECTDOJO API VALIDATION"
-              echo "======================================"
-
-              if [ -z "${DD_API_KEY:-}" ]; then
-                echo "ERROR: DefectDojo API key is missing."
-                exit 1
-              fi
-
-              HTTP_STATUS=$(curl -sS \
-                -o "$RESPONSE_FILE" \
-                -w "%{http_code}" \
-                -H "Authorization: Token ${DD_API_KEY}" \
-                -H "Accept: application/json" \
-                "$DD_URL/api/v2/engagements/${DD_ENGAGEMENT_ID}/")
-
-              if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
-                echo "ERROR: Could not validate DefectDojo engagement."
-                echo "HTTP status: $HTTP_STATUS"
-                cat "$RESPONSE_FILE"
-                exit 1
-              fi
-
-              echo "DefectDojo connection successful."
-              echo "Engagement ID: $DD_ENGAGEMENT_ID"
-
-              import_report() {
-                SCAN_TYPE="$1"
-                REPORT_FILE="$2"
-
-                echo
-                echo "======================================"
-                echo "Importing: $SCAN_TYPE"
-                echo "======================================"
-
-                if [ ! -s "$REPORT_FILE" ]; then
-                  echo "ERROR: Report is missing or empty."
-                  exit 1
-                fi
-
-                HTTP_CODE=$(curl -sS \
-                  -o "$RESPONSE_FILE" \
-                  -w "%{http_code}" \
-                  -X POST \
-                  "$DD_URL/api/v2/import-scan/" \
-                  -H "Authorization: Token ${DD_API_KEY}" \
-                  -H "Accept: application/json" \
-                  -F "scan_type=${SCAN_TYPE}" \
-                  -F "engagement=${DD_ENGAGEMENT_ID}" \
-                  -F "file=@${REPORT_FILE}" \
-                  -F "active=true" \
-                  -F "verified=false" \
-                  -F "minimum_severity=Info" \
-                  -F "branch_tag=${DD_BRANCH}" \
-                  -F "build_id=${DD_BUILD_ID}" \
-                  -F "commit_hash=${DD_COMMIT_HASH}")
-
-                if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-                  echo "ERROR: DefectDojo import failed for $SCAN_TYPE."
-                  echo "HTTP status: $HTTP_CODE"
-                  cat "$RESPONSE_FILE"
-                  exit 1
-                fi
-
-                echo "Import request accepted: $SCAN_TYPE"
-                echo "HTTP status: $HTTP_CODE"
-
-                python3 - "$RESPONSE_FILE" <<'PY'
-              import json
-              import sys
-
-              try:
-                  with open(sys.argv[1]) as f:
-                      result = json.load(f)
-
-                  if isinstance(result, dict):
-                      print("Response:", json.dumps(result, indent=2))
-                  else:
-                      print("DefectDojo accepted the import request.")
-
-              except Exception:
-                  print("Response received from DefectDojo.")
-              PY
-              }
-
-              # 1. TruffleHog
-              import_report \
-                "Trufflehog Scan" \
-                "$REPORT_ROOT/TruffleHog/trufflehog-report.jsonl"
-
-              # 2. OpenGrep
-              import_report \
-                "Semgrep JSON Report" \
-                "$REPORT_ROOT/OpenGrep/opengrep-report.json"
-
-              # 3. Grype
-              import_report \
-                "Anchore Grype" \
-                "$REPORT_ROOT/Grype/grype-report.json"
-
-              # 4. Snyk
-              import_report \
-                "Snyk Scan" \
-                "$REPORT_ROOT/Snyk/snyk-report.json"
-
-              echo
-              echo "======================================"
-              echo " DEFECTDOJO IMPORT REQUESTS COMPLETED"
-              echo "======================================"
-
-              echo "Engagement ID: $DD_ENGAGEMENT_ID"
-              echo "Branch: $DD_BRANCH"
-              echo "Build ID: $DD_BUILD_ID"
-              echo "Commit: $DD_COMMIT_HASH"
-
-            displayName: "Import All Security Reports into DefectDojo"
-            env:
-              DD_API_KEY: $(DEFECTDOJO_API_KEY)
-              DD_BRANCH: $(Build.SourceBranchName)
-              DD_BUILD_ID: $(Build.BuildId)
-              DD_COMMIT_HASH: $(Build.SourceVersion)
-
-
-  # ==========================================
-  # STAGE 7 - BUILD ROBOT SHOP DOCKER IMAGES
-  # ==========================================
-
-  - stage: DockerBuild
-    displayName: "Stage 7 - Build Robot Shop Docker Images"
-    dependsOn: DefectDojo
-    condition: succeeded()
+  - stage: Build
+    displayName: "Stage 1 - Build Robot Shop Docker Images"
 
     jobs:
       - job: BuildImages
         displayName: "Build All 10 Docker Images"
 
         steps:
+
           - checkout: self
             displayName: "Checkout Source Code"
 
@@ -1051,12 +37,10 @@ stages:
           - script: |
               set -e
 
-              echo "======================================"
-              echo "          DOCKER INFORMATION"
-              echo "======================================"
-
+              echo "===== DOCKER INFORMATION ====="
               whoami
               docker --version
+              docker info
 
             displayName: "Verify Docker Installation"
 
@@ -1111,7 +95,7 @@ stages:
               echo "       ALL BUILDS COMPLETED"
               echo "======================================"
 
-            displayName: "Build 10 Robot Shop Images"
+            displayName: "Build All 10 Robot Shop Images"
             env:
               INSTANA_AGENT_KEY: $(INSTANA_AGENT_KEY)
 
@@ -1121,10 +105,6 @@ stages:
 
           - script: |
               set -e
-
-              echo "======================================"
-              echo "       VERIFY DOCKER IMAGES"
-              echo "======================================"
 
               IMAGES="
               rs-mongodb
@@ -1139,31 +119,106 @@ stages:
               rs-web
               "
 
+              echo "===== VERIFYING ALL 10 IMAGES ====="
+
               for IMAGE in $IMAGES
               do
-                if docker image inspect "${IMAGE}:latest" >/dev/null 2>&1
-                then
-                  echo "SUCCESS: ${IMAGE}:latest"
-                else
-                  echo "FAILED: ${IMAGE}:latest"
-                  exit 1
-                fi
+                docker image inspect "${IMAGE}:latest" >/dev/null
+                echo "SUCCESS: ${IMAGE}:latest"
               done
-
-              echo
-              echo "======================================"
-              echo "       FINAL IMAGE INVENTORY"
-              echo "======================================"
 
               docker images
 
-              echo
-              echo "All 10 Robot Shop images verified successfully."
+              echo "All 10 images verified successfully."
 
             displayName: "Verify All 10 Docker Images"
 
           # --------------------------------------
-          # LOGIN TO HARBOR AND TAG ALL IMAGES
+          # SAVE IMAGES FOR NEXT STAGE
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              mkdir -p "$(Build.ArtifactStagingDirectory)/DockerImages"
+
+              echo "===== SAVING DOCKER IMAGES ====="
+
+              docker save -o "$(Build.ArtifactStagingDirectory)/DockerImages/robotshop-images.tar" \
+                rs-mongodb:latest \
+                rs-catalogue:latest \
+                rs-user:latest \
+                rs-cart:latest \
+                rs-mysql-db:latest \
+                rs-shipping:latest \
+                rs-ratings:latest \
+                rs-payment:latest \
+                rs-dispatch:latest \
+                rs-web:latest
+
+              ls -lh "$(Build.ArtifactStagingDirectory)/DockerImages/robotshop-images.tar"
+
+              echo "Docker images saved successfully."
+
+            displayName: "Save Docker Images as Pipeline Artifact"
+
+          - task: PublishPipelineArtifact@1
+            displayName: "Publish Robot Shop Docker Images"
+            inputs:
+              targetPath: "$(Build.ArtifactStagingDirectory)/DockerImages"
+              artifact: "RobotShop-Docker-Images"
+              publishLocation: "pipeline"
+
+
+  # ==========================================
+  # STAGE 2 - PUSH IMAGES TO HARBOR
+  # ==========================================
+
+  - stage: Push
+    displayName: "Stage 2 - Push Robot Shop Images to Harbor"
+    dependsOn: Build
+    condition: succeeded()
+
+    jobs:
+      - job: PushImages
+        displayName: "Push All 10 Images to Harbor"
+
+        steps:
+
+          # --------------------------------------
+          # DOWNLOAD BUILT IMAGES
+          # --------------------------------------
+
+          - task: DownloadPipelineArtifact@2
+            displayName: "Download Robot Shop Docker Images"
+            inputs:
+              buildType: current
+              artifactName: RobotShop-Docker-Images
+              targetPath: "$(Pipeline.Workspace)/DockerImages"
+
+          # --------------------------------------
+          # LOAD DOCKER IMAGES
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              echo "===== LOADING DOCKER IMAGES ====="
+
+              ls -lh "$(Pipeline.Workspace)/DockerImages/robotshop-images.tar"
+
+              docker load -i "$(Pipeline.Workspace)/DockerImages/robotshop-images.tar"
+
+              echo "===== LOADED IMAGE INVENTORY ====="
+
+              docker images
+
+              echo "All Docker images loaded successfully."
+
+            displayName: "Load Docker Images"
+
+          # --------------------------------------
+          # LOGIN AND TAG IMAGES
           # --------------------------------------
 
           - script: |
@@ -1186,9 +241,7 @@ stages:
               rs-web
               "
 
-              echo "======================================"
-              echo "          HARBOR LOGIN"
-              echo "======================================"
+              echo "===== HARBOR LOGIN ====="
 
               printf '%s' "$HARBOR_PASSWORD" | docker login "$REGISTRY" \
                 --username "$HARBOR_USERNAME" \
@@ -1196,35 +249,25 @@ stages:
 
               echo "Harbor login successful."
 
-              echo
-              echo "======================================"
-              echo "       TAGGING ALL 10 IMAGES"
-              echo "======================================"
+              echo "===== TAGGING ALL IMAGES ====="
 
               for IMAGE in $IMAGES
               do
-                echo "Tagging: $IMAGE"
+                docker tag "${IMAGE}:latest" "${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
+                docker tag "${IMAGE}:latest" "${REGISTRY}/${PROJECT}/${IMAGE}:latest"
 
-                docker tag "${IMAGE}:latest" \
-                  "${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
-
-                docker tag "${IMAGE}:latest" \
-                  "${REGISTRY}/${PROJECT}/${IMAGE}:latest"
-
-                echo "Tagged: ${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
-                echo "Tagged: ${REGISTRY}/${PROJECT}/${IMAGE}:latest"
+                echo "Tagged: ${IMAGE}"
               done
 
-              echo
-              echo "All 10 images tagged successfully."
+              echo "All images tagged successfully."
 
-            displayName: "Login to Harbor and Tag All Images"
+            displayName: "Login to Harbor and Tag Images"
             env:
               HARBOR_USERNAME: $(HARBOR_USERNAME)
               HARBOR_PASSWORD: $(HARBOR_PASSWORD)
 
           # --------------------------------------
-          # PUSH ALL 10 IMAGES TO HARBOR
+          # PUSH ALL IMAGES TO HARBOR
           # --------------------------------------
 
           - script: |
@@ -1255,31 +298,31 @@ stages:
 
               for IMAGE in $IMAGES
               do
-                echo
-                echo "--------------------------------------"
-                echo "Pushing: $IMAGE"
-                echo "--------------------------------------"
+                echo "Pushing ${IMAGE}:${BUILD_TAG}"
 
                 docker push "${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
 
+                echo "Pushing ${IMAGE}:latest"
+
                 docker push "${REGISTRY}/${PROJECT}/${IMAGE}:latest"
 
-                echo "SUCCESS: $IMAGE pushed to Harbor."
+                echo "SUCCESS: ${IMAGE}"
               done
 
-              echo
               echo "======================================"
-              echo "     ALL IMAGES PUSHED SUCCESSFULLY"
+              echo "    ALL 10 IMAGES PUSHED TO HARBOR"
               echo "======================================"
 
             displayName: "Push All 10 Images to Harbor"
+
+
   # ==========================================
-  # STAGE 8 - DEPLOY ROBOT SHOP ON HARBOR EC2
+  # STAGE 3 - DEPLOY ROBOT SHOP ON HARBOR EC2
   # ==========================================
 
   - stage: Deploy
-    displayName: "Stage 8 - Deploy Robot Shop on Harbor Server"
-    dependsOn: DockerBuild
+    displayName: "Stage 3 - Deploy Robot Shop on Harbor Server"
+    dependsOn: Push
     condition: succeeded()
 
     jobs:
@@ -1288,9 +331,16 @@ stages:
 
         steps:
 
-          # ------------------------------------------
+          # --------------------------------------
+          # CHECKOUT COMPOSE FILE
+          # --------------------------------------
+
+          - checkout: self
+            displayName: "Checkout Deployment Configuration"
+
+          # --------------------------------------
           # STEP 1 - PREPARE DEPLOYMENT DIRECTORY
-          # ------------------------------------------
+          # --------------------------------------
 
           - task: SSH@0
             displayName: "Prepare Harbor Deployment Directory"
@@ -1308,9 +358,9 @@ stages:
 
                 echo "Deployment directory prepared."
 
-          # ------------------------------------------
+          # --------------------------------------
           # STEP 2 - COPY DOCKER COMPOSE FILE
-          # ------------------------------------------
+          # --------------------------------------
 
           - task: CopyFilesOverSSH@0
             displayName: "Copy Docker Compose File to Harbor"
@@ -1323,9 +373,9 @@ stages:
               overwrite: true
               failOnEmptySource: true
 
-          # ------------------------------------------
+          # --------------------------------------
           # STEP 3 - VALIDATE COMPOSE CONFIGURATION
-          # ------------------------------------------
+          # --------------------------------------
 
           - task: SSH@0
             displayName: "Validate Robot Shop Compose Configuration"
@@ -1339,13 +389,13 @@ stages:
 
                 ls -lh /opt/robotshop/docker-compose.yaml
 
-                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml config -q
+                sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml config -q
 
                 echo "Compose configuration is valid."
 
-          # ------------------------------------------
+          # --------------------------------------
           # STEP 4 - PULL IMAGES FROM HARBOR
-          # ------------------------------------------
+          # --------------------------------------
 
           - task: SSH@0
             displayName: "Pull Robot Shop Images from Harbor"
@@ -1357,13 +407,13 @@ stages:
 
                 echo "===== PULLING ROBOT SHOP IMAGES ====="
 
-                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml pull
+                sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml pull
 
                 echo "All required images pulled successfully."
 
-          # ------------------------------------------
+          # --------------------------------------
           # STEP 5 - DEPLOY ROBOT SHOP CONTAINERS
-          # ------------------------------------------
+          # --------------------------------------
 
           - task: SSH@0
             displayName: "Start Robot Shop Containers"
@@ -1375,13 +425,13 @@ stages:
 
                 echo "===== STARTING ROBOT SHOP ====="
 
-                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml up -d --remove-orphans
+                sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml up -d --remove-orphans
 
                 echo "Robot Shop deployment command completed."
 
-          # ------------------------------------------
+          # --------------------------------------
           # STEP 6 - VERIFY DEPLOYMENT
-          # ------------------------------------------
+          # --------------------------------------
 
           - task: SSH@0
             displayName: "Verify Robot Shop Deployment"
@@ -1393,12 +443,12 @@ stages:
 
                 echo "===== CONTAINER STATUS ====="
 
-                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml ps
+                sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml ps
 
                 echo
                 echo "===== DOCKER IMAGE INVENTORY ====="
 
-                docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
+                sudo docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
 
                 echo
                 echo "===== APPLICATION CONNECTIVITY ====="
