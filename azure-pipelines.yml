@@ -27,7 +27,10 @@ stages:
 
         steps:
 
-          # Checkout complete Git history
+          # ==========================================
+          # CHECKOUT COMPLETE GIT HISTORY
+          # ==========================================
+
           - checkout: self
             displayName: "Checkout Source Code"
             fetchDepth: 0
@@ -55,186 +58,217 @@ stages:
             displayName: "Verify TruffleHog Installation"
 
           # ==========================================
-          # FILESYSTEM SCAN - DEV ENVIRONMENT
+          # FILESYSTEM + GIT HISTORY SCAN
           # ==========================================
 
           - script: |
-              set -e
+              set -u
               umask 077
 
               ENV_FILE="$(Build.SourcesDirectory)/dev-env/dev.env"
-              FS_RAW="$(Agent.TempDirectory)/trufflehog-filesystem-raw.jsonl"
 
-              trap 'rm -f "$FS_RAW"' EXIT
+              RAW_DIR="$(Agent.TempDirectory)/trufflehog-raw"
+              FS_RAW="$RAW_DIR/filesystem.jsonl"
+              GIT_RAW="$RAW_DIR/git.jsonl"
 
-              echo "======================================"
-              echo "       CHECKING DEV ENV FILE"
-              echo "======================================"
+              REPORT_DIR="$(Build.ArtifactStagingDirectory)/TruffleHog"
+              SAFE_REPORT="$REPORT_DIR/trufflehog-report.jsonl"
 
-              if [ ! -f "$ENV_FILE" ]; then
-                echo "ERROR: dev-env/dev.env not found in checkout."
-                exit 1
-              fi
+              mkdir -p "$RAW_DIR" "$REPORT_DIR"
 
-              echo "dev-env/dev.env exists in agent checkout."
+              rm -f "$FS_RAW" "$GIT_RAW" "$SAFE_REPORT"
+
+              # Always remove raw scanner output.
+              trap 'rm -rf "$RAW_DIR"' EXIT
+
+              FS_EXIT=0
+              GIT_EXIT=0
+
+              # ======================================
+              # FILESYSTEM SCAN
+              # ======================================
 
               echo "======================================"
               echo "       FILESYSTEM SECRET SCAN"
               echo "======================================"
 
-              set +e
+              if [ ! -f "$ENV_FILE" ]; then
+                echo "ERROR: dev-env/dev.env not found."
+                exit 1
+              fi
+
+              echo "Scanning dev-env/dev.env"
 
               trufflehog filesystem \
                 "$ENV_FILE" \
                 --json \
                 --no-update \
                 --fail-on-scan-errors \
-                > "$FS_RAW" 2>/dev/null
+                > "$FS_RAW" 2>/dev/null || FS_EXIT=$?
 
-              FS_EXIT=$?
-
-              set -e
-
-              python3 - "$FS_RAW" <<'PY'
-              import json
-              import sys
-
-              source = sys.argv[1]
-              count = 0
-
-              with open(source, "r") as src:
-                  for line in src:
-                      if not line.strip():
-                          continue
-
-                      try:
-                          finding = json.loads(line)
-                          count += 1
-
-                          print(
-                              "Detector:",
-                              finding.get("DetectorName", "Unknown"),
-                              "| Verified:",
-                              finding.get("Verified", False)
-                          )
-
-                      except json.JSONDecodeError:
-                          continue
-
-              print("--------------------------------------")
-              print("Total filesystem findings:", count)
-              print("Secret values are not displayed.")
-              PY
-
-              if [ "$FS_EXIT" -ne 0 ]; then
+              if [ "$FS_EXIT" -eq 0 ]; then
+                echo "Filesystem scan completed."
+              else
                 echo "ERROR: Filesystem scan execution failed."
-                exit "$FS_EXIT"
               fi
 
-              echo "Filesystem scan completed successfully."
-
-            displayName: "Filesystem Scan - dev-env/dev.env"
-
-          # ==========================================
-          # GIT HISTORY SECRET SCAN
-          # ==========================================
-
-          - script: |
-              set -e
-              umask 077
-
-              REPORT_DIR="$(Build.ArtifactStagingDirectory)/TruffleHog"
-              RAW_REPORT="$(Agent.TempDirectory)/trufflehog-raw.jsonl"
-              SAFE_REPORT="$REPORT_DIR/trufflehog-report.jsonl"
-
-              mkdir -p "$REPORT_DIR"
-              rm -f "$RAW_REPORT"
-
-              trap 'rm -f "$RAW_REPORT"' EXIT
+              # ======================================
+              # GIT HISTORY SCAN
+              # ======================================
 
               echo "======================================"
-              echo "       STARTING GIT HISTORY SCAN"
+              echo "       GIT HISTORY SECRET SCAN"
               echo "======================================"
-
-              set +e
 
               trufflehog git \
                 "file://$(Build.SourcesDirectory)" \
                 --json \
                 --no-update \
                 --fail-on-scan-errors \
-                > "$RAW_REPORT" 2>/dev/null
+                > "$GIT_RAW" 2>/dev/null || GIT_EXIT=$?
 
-              SCAN_EXIT=$?
+              if [ "$GIT_EXIT" -eq 0 ]; then
+                echo "Git history scan completed."
+              else
+                echo "ERROR: Git history scan execution failed."
+              fi
 
-              set -e
+              # ======================================
+              # SANITIZE AND COMBINE REPORTS
+              # ======================================
 
               echo "======================================"
-              echo "       SANITIZING SCAN REPORT"
+              echo "       SANITIZING REPORTS"
               echo "======================================"
 
-              python3 - "$RAW_REPORT" "$SAFE_REPORT" <<'PY'
+              python3 - "$FS_RAW" "$GIT_RAW" "$SAFE_REPORT" <<'PY'
               import json
+              import os
               import sys
 
-              source, destination = sys.argv[1:3]
+              fs_file, git_file, output_file = sys.argv[1:4]
 
-              allowed = {
+              # Only these top-level fields are permitted.
+              allowed_fields = {
                   "DetectorName",
                   "DetectorType",
                   "DecoderName",
                   "Verified",
-                  "SourceMetadata",
                   "SourceID",
                   "SourceType",
                   "SourceName",
                   "SourceVersion",
-                  "Link",
                   "Entropy",
                   "Ts",
                   "VerifiedAt"
               }
 
-              count = 0
+              # Keep only non-secret location metadata.
+              allowed_metadata_keys = {
+                  "Data",
+                  "Git",
+                  "Filesystem",
+                  "file",
+                  "line",
+                  "commit"
+              }
 
-              with open(source, "r") as src, open(destination, "w") as dst:
-                  for line in src:
-                      if not line.strip():
+              def sanitize_metadata(value):
+                  if isinstance(value, dict):
+                      return {
+                          key: sanitize_metadata(item)
+                          for key, item in value.items()
+                          if key in allowed_metadata_keys
+                      }
+
+                  if isinstance(value, list):
+                      return [
+                          sanitize_metadata(item)
+                          for item in value
+                      ]
+
+                  return value
+
+              total = 0
+              filesystem_count = 0
+              git_count = 0
+
+              with open(output_file, "w") as output:
+
+                  for scan_type, source_file in [
+                      ("Filesystem", fs_file),
+                      ("Git History", git_file)
+                  ]:
+
+                      if not os.path.exists(source_file):
                           continue
 
-                      try:
-                          finding = json.loads(line)
+                      with open(source_file, "r") as source:
 
-                          safe_finding = {
-                              key: value
-                              for key, value in finding.items()
-                              if key in allowed
-                          }
+                          for line in source:
+                              if not line.strip():
+                                  continue
 
-                          dst.write(json.dumps(safe_finding) + "\n")
-                          count += 1
+                              try:
+                                  finding = json.loads(line)
 
-                      except json.JSONDecodeError:
-                          continue
+                                  safe_finding = {
+                                      key: value
+                                      for key, value in finding.items()
+                                      if key in allowed_fields
+                                  }
 
-              print("Total Git findings processed:", count)
-              print("Sensitive fields excluded from report.")
+                                  if "SourceMetadata" in finding:
+                                      safe_finding["SourceMetadata"] = (
+                                          sanitize_metadata(
+                                              finding["SourceMetadata"]
+                                          )
+                                      )
+
+                                  safe_finding["ScanType"] = scan_type
+
+                                  output.write(
+                                      json.dumps(safe_finding) + "\n"
+                                  )
+
+                                  total += 1
+
+                                  if scan_type == "Filesystem":
+                                      filesystem_count += 1
+                                  else:
+                                      git_count += 1
+
+                              except json.JSONDecodeError:
+                                  continue
+
+              print("--------------------------------------")
+              print("Filesystem findings:", filesystem_count)
+              print("Git history findings:", git_count)
+              print("Total findings:", total)
+              print("--------------------------------------")
+              print("Secret values excluded from report.")
+              print("Sensitive metadata excluded from report.")
+              print("Combined sanitized report generated.")
 
               PY
 
-              if [ "$SCAN_EXIT" -ne 0 ]; then
-                echo "ERROR: Git-history scan execution failed."
-                exit "$SCAN_EXIT"
+              # ======================================
+              # CHECK SCANNER EXECUTION STATUS
+              # ======================================
+
+              if [ "$FS_EXIT" -ne 0 ] || [ "$GIT_EXIT" -ne 0 ]; then
+                echo "One or more TruffleHog scans failed."
+                exit 1
               fi
 
               echo "======================================"
-              echo "       GIT SCAN COMPLETED"
+              echo "       TRUFFLEHOG SCAN COMPLETED"
               echo "======================================"
 
-              echo "TruffleHog Git scan completed successfully."
-              echo "Detected secrets will not fail the pipeline."
+              echo "Both scans completed successfully."
+              echo "Secret findings do not fail the pipeline."
 
-            displayName: "Run TruffleHog Git History Scan"
+            displayName: "Run Filesystem and Git History Scans"
 
           # ==========================================
           # PUBLISH SANITIZED REPORT
