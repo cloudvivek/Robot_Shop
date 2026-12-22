@@ -1275,6 +1275,7 @@ stages:
             displayName: "Push All 10 Images to Harbor"
 
 
+
   # ==========================================
   # STAGE 8 - DEPLOY ROBOT SHOP ON HARBOR EC2
   # ==========================================
@@ -1290,6 +1291,10 @@ stages:
 
         steps:
 
+          # ------------------------------------------
+          # STEP 1 - PREPARE DEPLOYMENT DIRECTORY
+          # ------------------------------------------
+
           - task: SSH@0
             displayName: "Prepare Harbor Deployment Directory"
             inputs:
@@ -1297,11 +1302,18 @@ stages:
               runOptions: "commands"
               commands: |
                 set -e
+
                 sudo mkdir -p /opt/robotshop
                 sudo chown ubuntu:ubuntu /opt/robotshop
+
                 docker --version
                 docker compose version
+
                 echo "Deployment directory prepared."
+
+          # ------------------------------------------
+          # STEP 2 - COPY DOCKER COMPOSE FILE
+          # ------------------------------------------
 
           - task: CopyFilesOverSSH@0
             displayName: "Copy Docker Compose File to Harbor"
@@ -1314,6 +1326,10 @@ stages:
               overwrite: true
               failOnEmptySource: true
 
+          # ------------------------------------------
+          # STEP 3 - VALIDATE COMPOSE CONFIGURATION
+          # ------------------------------------------
+
           - task: SSH@0
             displayName: "Validate Robot Shop Compose Configuration"
             inputs:
@@ -1321,11 +1337,23 @@ stages:
               runOptions: "commands"
               commands: |
                 set -e
-                cd /opt/robotshop
+
                 export HARBOR_REGISTRY="172.31.6.131"
                 export IMAGE_TAG="$(Build.BuildId)"
-                docker compose -f docker-compose.yaml config -q
+
+                echo "===== VALIDATING COMPOSE FILE ====="
+
+                ls -lh /opt/robotshop/docker-compose.yaml
+
+                docker compose \
+                  -f /opt/robotshop/docker-compose.yaml \
+                  config -q
+
                 echo "Compose configuration is valid."
+
+          # ------------------------------------------
+          # STEP 4 - PULL IMAGES FROM HARBOR
+          # ------------------------------------------
 
           - task: SSH@0
             displayName: "Pull Robot Shop Images from Harbor"
@@ -1334,11 +1362,21 @@ stages:
               runOptions: "commands"
               commands: |
                 set -e
-                cd /opt/robotshop
+
                 export HARBOR_REGISTRY="172.31.6.131"
                 export IMAGE_TAG="$(Build.BuildId)"
-                docker compose -f docker-compose.yaml pull
+
+                echo "===== PULLING ROBOT SHOP IMAGES ====="
+
+                docker compose \
+                  -f /opt/robotshop/docker-compose.yaml \
+                  pull
+
                 echo "All required images pulled successfully."
+
+          # ------------------------------------------
+          # STEP 5 - DEPLOY ROBOT SHOP CONTAINERS
+          # ------------------------------------------
 
           - task: SSH@0
             displayName: "Start Robot Shop Containers"
@@ -1347,11 +1385,21 @@ stages:
               runOptions: "commands"
               commands: |
                 set -e
-                cd /opt/robotshop
+
                 export HARBOR_REGISTRY="172.31.6.131"
                 export IMAGE_TAG="$(Build.BuildId)"
-                docker compose -f docker-compose.yaml up -d --remove-orphans
+
+                echo "===== STARTING ROBOT SHOP ====="
+
+                docker compose \
+                  -f /opt/robotshop/docker-compose.yaml \
+                  up -d --remove-orphans
+
                 echo "Robot Shop deployment command completed."
+
+          # ------------------------------------------
+          # STEP 6 - VERIFY DEPLOYMENT
+          # ------------------------------------------
 
           - task: SSH@0
             displayName: "Verify Robot Shop Deployment"
@@ -1360,17 +1408,29 @@ stages:
               runOptions: "commands"
               commands: |
                 set -e
-                cd /opt/robotshop
+
                 export HARBOR_REGISTRY="172.31.6.131"
                 export IMAGE_TAG="$(Build.BuildId)"
 
                 echo "===== CONTAINER STATUS ====="
-                docker compose ps
+
+                docker compose \
+                  -f /opt/robotshop/docker-compose.yaml \
+                  ps
+
+                echo
+                echo "===== DOCKER IMAGE INVENTORY ====="
+
+                docker images \
+                  --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
 
                 echo
                 echo "===== APPLICATION CONNECTIVITY ====="
-                curl -sS --connect-timeout 10 -o /dev/null \
+
+                curl -sS --connect-timeout 10 \
+                  -o /dev/null \
                   -w "Robot Shop HTTP Status: %{http_code}\n" \
                   http://127.0.0.1:8080/
 
+                echo
                 echo "Robot Shop deployment verification completed."
