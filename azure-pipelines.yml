@@ -26,7 +26,6 @@ stages:
         displayName: "TruffleHog Security Scan"
 
         steps:
-
           - checkout: self
             displayName: "Checkout Source Code"
             fetchDepth: 0
@@ -167,17 +166,14 @@ stages:
               git_count = 0
 
               with open(output_file, "w") as output:
-
                   for scan_type, source_file in [
                       ("Filesystem", fs_file),
                       ("Git History", git_file)
                   ]:
-
                       if not os.path.exists(source_file):
                           continue
 
                       with open(source_file, "r") as source:
-
                           for line in source:
                               if not line.strip():
                                   continue
@@ -261,7 +257,6 @@ stages:
         displayName: "Retrieve AWS Credentials"
 
         steps:
-
           - task: AzureKeyVault@2
             displayName: "Fetch AWS Credentials from Key Vault"
             inputs:
@@ -314,7 +309,6 @@ stages:
         displayName: "OpenGrep Source Code Analysis"
 
         steps:
-
           - script: |
               set -e
 
@@ -430,7 +424,6 @@ stages:
         displayName: "Grype Filesystem Vulnerability Scan"
 
         steps:
-
           - script: |
               set -e
 
@@ -558,6 +551,80 @@ stages:
 
             displayName: "Verify Snyk Installation"
 
+
+          # INSTALL NODE.JS DEPENDENCIES
+
+          - script: |
+              set -e
+
+              cd "$(Build.SourcesDirectory)"
+
+              echo "======================================"
+              echo "       NODE.JS DEPENDENCY SETUP"
+              echo "======================================"
+
+              echo "Node version:"
+              node --version
+
+              echo "NPM version:"
+              npm --version
+
+              for project in cart user catalogue
+              do
+                echo "Installing dependencies for $project..."
+
+                cd "$(Build.SourcesDirectory)/$project"
+
+                npm install --no-audit --no-fund
+              done
+
+              echo "Node.js dependencies installed successfully."
+
+            displayName: "Install Node.js Dependencies"
+
+
+          # INSTALL PYTHON DEPENDENCIES
+
+          - script: |
+              set -e
+
+              cd "$(Build.SourcesDirectory)"
+
+              echo "======================================"
+              echo "       PYTHON DEPENDENCY SETUP"
+              echo "======================================"
+
+              python3 --version
+
+              echo "Creating isolated Python virtual environment..."
+
+              python3 -m venv .snyk-venv
+
+              PYTHON=".snyk-venv/bin/python"
+
+              echo "Checking pip availability..."
+
+              "$PYTHON" -m pip --version
+
+              echo "Upgrading Python packaging tools..."
+
+              "$PYTHON" -m pip install --upgrade pip setuptools wheel
+
+              echo "Installing load-gen dependencies..."
+
+              "$PYTHON" -m pip install \
+                -r load-gen/requirements.txt
+
+              echo "Installing payment dependencies..."
+
+              "$PYTHON" -m pip install \
+                -r payment/requirements.txt
+
+              echo "Python dependencies installed successfully."
+
+            displayName: "Install Python Dependencies"
+
+
           # RUN SNYK OPEN SOURCE SCAN
 
           - script: |
@@ -582,9 +649,6 @@ stages:
                 --all-projects \
                 --json-file-output="$REPORT_FILE" \
                 "$(Build.SourcesDirectory)" || SCAN_EXIT=$?
-
-              # EXIT CODE 1 MEANS VULNERABILITIES WERE FOUND.
-              # THIS IS NOT A SCANNER EXECUTION FAILURE.
 
               if [ "$SCAN_EXIT" -eq 1 ]; then
                 echo "Snyk completed. Vulnerabilities were found."
@@ -612,7 +676,6 @@ stages:
               with open(sys.argv[1]) as report:
                   data = json.load(report)
 
-              # --all-projects may produce multiple project results.
               projects = data if isinstance(data, list) else [data]
 
               total_projects = len(projects)
@@ -620,6 +683,9 @@ stages:
               severity_count = {}
 
               for project in projects:
+                  if not isinstance(project, dict):
+                      continue
+
                   vulnerabilities = project.get("vulnerabilities", [])
                   total_vulnerabilities += len(vulnerabilities)
 
@@ -650,6 +716,7 @@ stages:
             displayName: "Run Snyk Open Source Scan"
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
+
 
           # PUBLISH SNYK JSON REPORT
 
