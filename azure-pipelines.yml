@@ -12,6 +12,9 @@ pr:
 pool:
   name: DEVPOOL
 
+variables:
+  - group: DefectDojo
+
 stages:
 
   # ==========================================
@@ -124,6 +127,8 @@ stages:
                   "DetectorName",
                   "DetectorType",
                   "DecoderName",
+                  "DetectorDescription",
+                  "Redacted",
                   "Verified",
                   "SourceID",
                   "SourceType",
@@ -812,14 +817,225 @@ stages:
               publishLocation: "pipeline"
 
 
-  
   # ==========================================
-  # STAGE 6 - BUILD ROBOT SHOP DOCKER IMAGES
+  # STAGE 6 - DEFECTDOJO REPORT IMPORT
+  # ==========================================
+
+  - stage: DefectDojo
+    displayName: "Stage 6 - Import Security Findings into DefectDojo"
+    dependsOn: Snyk
+    condition: succeeded()
+
+    jobs:
+      - job: ImportSecurityReports
+        displayName: "Import All Scanner Reports"
+
+        steps:
+
+          - task: DownloadPipelineArtifact@2
+            displayName: "Download TruffleHog Report"
+            inputs:
+              buildType: current
+              artifactName: TruffleHog-Report
+              targetPath: "$(Pipeline.Workspace)/DDReports/TruffleHog"
+
+          - task: DownloadPipelineArtifact@2
+            displayName: "Download OpenGrep Report"
+            inputs:
+              buildType: current
+              artifactName: OpenGrep-Report
+              targetPath: "$(Pipeline.Workspace)/DDReports/OpenGrep"
+
+          - task: DownloadPipelineArtifact@2
+            displayName: "Download Grype Report"
+            inputs:
+              buildType: current
+              artifactName: Grype-Report
+              targetPath: "$(Pipeline.Workspace)/DDReports/Grype"
+
+          - task: DownloadPipelineArtifact@2
+            displayName: "Download Snyk Report"
+            inputs:
+              buildType: current
+              artifactName: Snyk-Report
+              targetPath: "$(Pipeline.Workspace)/DDReports/Snyk"
+
+          # --------------------------------------
+          # VERIFY REPORTS
+          # --------------------------------------
+
+          - script: |
+              set -eu
+
+              REPORT_ROOT="$(Pipeline.Workspace)/DDReports"
+
+              echo "======================================"
+              echo "       DEFECTDOJO REPORT INVENTORY"
+              echo "======================================"
+
+              for REPORT in \
+                "$REPORT_ROOT/TruffleHog/trufflehog-report.jsonl" \
+                "$REPORT_ROOT/OpenGrep/opengrep-report.json" \
+                "$REPORT_ROOT/Grype/grype-report.json" \
+                "$REPORT_ROOT/Snyk/snyk-report.json"
+              do
+                if [ ! -s "$REPORT" ]; then
+                  echo "ERROR: Report missing or empty: $REPORT"
+                  exit 1
+                fi
+
+                echo "FOUND: $REPORT"
+                ls -lh "$REPORT"
+              done
+
+              echo "All four scanner reports downloaded successfully."
+
+            displayName: "Verify Downloaded Security Reports"
+
+          # --------------------------------------
+          # IMPORT REPORTS
+          # --------------------------------------
+
+          - script: |
+              set -euo pipefail
+
+              REPORT_ROOT="$(Pipeline.Workspace)/DDReports"
+
+              DD_URL="http://127.0.0.1:8080"
+              DD_ENGAGEMENT_ID="1"
+
+              RESPONSE_FILE="$(Agent.TempDirectory)/dd-import-response.json"
+
+              echo "======================================"
+              echo "       DEFECTDOJO API VALIDATION"
+              echo "======================================"
+
+              if [ -z "${DD_API_KEY:-}" ]; then
+                echo "ERROR: DefectDojo API key is missing."
+                exit 1
+              fi
+
+              HTTP_STATUS=$(curl -sS \
+                -o "$RESPONSE_FILE" \
+                -w "%{http_code}" \
+                -H "Authorization: Token ${DD_API_KEY}" \
+                -H "Accept: application/json" \
+                "$DD_URL/api/v2/engagements/${DD_ENGAGEMENT_ID}/")
+
+              if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 300 ]; then
+                echo "ERROR: Could not validate DefectDojo engagement."
+                echo "HTTP status: $HTTP_STATUS"
+                cat "$RESPONSE_FILE"
+                exit 1
+              fi
+
+              echo "DefectDojo connection successful."
+              echo "Engagement ID: $DD_ENGAGEMENT_ID"
+
+              import_report() {
+                SCAN_TYPE="$1"
+                REPORT_FILE="$2"
+
+                echo
+                echo "======================================"
+                echo "Importing: $SCAN_TYPE"
+                echo "======================================"
+
+                if [ ! -s "$REPORT_FILE" ]; then
+                  echo "ERROR: Report is missing or empty."
+                  exit 1
+                fi
+
+                HTTP_CODE=$(curl -sS \
+                  -o "$RESPONSE_FILE" \
+                  -w "%{http_code}" \
+                  -X POST \
+                  "$DD_URL/api/v2/import-scan/" \
+                  -H "Authorization: Token ${DD_API_KEY}" \
+                  -H "Accept: application/json" \
+                  -F "scan_type=${SCAN_TYPE}" \
+                  -F "engagement=${DD_ENGAGEMENT_ID}" \
+                  -F "file=@${REPORT_FILE}" \
+                  -F "active=true" \
+                  -F "verified=false" \
+                  -F "minimum_severity=Info" \
+                  -F "branch_tag=${DD_BRANCH}" \
+                  -F "build_id=${DD_BUILD_ID}" \
+                  -F "commit_hash=${DD_COMMIT_HASH}")
+
+                if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+                  echo "ERROR: DefectDojo import failed for $SCAN_TYPE."
+                  echo "HTTP status: $HTTP_CODE"
+                  cat "$RESPONSE_FILE"
+                  exit 1
+                fi
+
+                echo "Import request accepted: $SCAN_TYPE"
+                echo "HTTP status: $HTTP_CODE"
+
+                python3 - "$RESPONSE_FILE" <<'PY'
+              import json
+              import sys
+
+              try:
+                  with open(sys.argv[1]) as f:
+                      result = json.load(f)
+
+                  if isinstance(result, dict):
+                      print("Response:", json.dumps(result, indent=2))
+                  else:
+                      print("DefectDojo accepted the import request.")
+
+              except Exception:
+                  print("Response received from DefectDojo.")
+              PY
+              }
+
+              # 1. TruffleHog
+              import_report \
+                "Trufflehog Scan" \
+                "$REPORT_ROOT/TruffleHog/trufflehog-report.jsonl"
+
+              # 2. OpenGrep
+              import_report \
+                "Semgrep JSON Report" \
+                "$REPORT_ROOT/OpenGrep/opengrep-report.json"
+
+              # 3. Grype
+              import_report \
+                "Anchore Grype" \
+                "$REPORT_ROOT/Grype/grype-report.json"
+
+              # 4. Snyk
+              import_report \
+                "Snyk Scan" \
+                "$REPORT_ROOT/Snyk/snyk-report.json"
+
+              echo
+              echo "======================================"
+              echo " DEFECTDOJO IMPORT REQUESTS COMPLETED"
+              echo "======================================"
+
+              echo "Engagement ID: $DD_ENGAGEMENT_ID"
+              echo "Branch: $DD_BRANCH"
+              echo "Build ID: $DD_BUILD_ID"
+              echo "Commit: $DD_COMMIT_HASH"
+
+            displayName: "Import All Security Reports into DefectDojo"
+            env:
+              DD_API_KEY: $(DEFECTDOJO_API_KEY)
+              DD_BRANCH: $(Build.SourceBranchName)
+              DD_BUILD_ID: $(Build.BuildId)
+              DD_COMMIT_HASH: $(Build.SourceVersion)
+
+
+  # ==========================================
+  # STAGE 7 - BUILD ROBOT SHOP DOCKER IMAGES
   # ==========================================
 
   - stage: DockerBuild
-    displayName: "Stage 6 - Build Robot Shop Docker Images"
-    dependsOn: Snyk
+    displayName: "Stage 7 - Build Robot Shop Docker Images"
+    dependsOn: DefectDojo
     condition: succeeded()
 
     jobs:
