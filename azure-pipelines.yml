@@ -1,4 +1,3 @@
-
 trigger:
   branches:
     include:
@@ -283,7 +282,7 @@ stages:
           - task: AzureKeyVault@2
             displayName: "Fetch AWS Credentials from Key Vault"
             inputs:
-              azureSubscription: "YOUR-AZURE-SERVICE-CONNECTION"
+              azureSubscription: "sc-robotshop-keyvault"
               KeyVaultName: "kv-robotshop-demo"
               SecretsFilter: "AWS-ACCESS-KEY-ID,AWS-SECRET-ACCESS-KEY"
               RunAsPreJob: false
