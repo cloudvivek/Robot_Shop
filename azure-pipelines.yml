@@ -30,9 +30,7 @@ stages:
           - checkout: self
             displayName: "Checkout Source Code"
 
-          # --------------------------------------
           # VERIFY DOCKER
-          # --------------------------------------
 
           - script: |
               set -e
@@ -44,9 +42,7 @@ stages:
 
             displayName: "Verify Docker Installation"
 
-          # --------------------------------------
           # BUILD ALL 10 IMAGES
-          # --------------------------------------
 
           - script: |
               set -e
@@ -99,9 +95,7 @@ stages:
             env:
               INSTANA_AGENT_KEY: $(INSTANA_AGENT_KEY)
 
-          # --------------------------------------
           # VERIFY ALL IMAGES
-          # --------------------------------------
 
           - script: |
               set -e
@@ -133,9 +127,7 @@ stages:
 
             displayName: "Verify All 10 Docker Images"
 
-          # --------------------------------------
           # SAVE IMAGES FOR NEXT STAGE
-          # --------------------------------------
 
           - script: |
               set -e
@@ -185,9 +177,7 @@ stages:
 
         steps:
 
-          # --------------------------------------
           # DOWNLOAD BUILT IMAGES
-          # --------------------------------------
 
           - task: DownloadPipelineArtifact@2
             displayName: "Download Robot Shop Docker Images"
@@ -196,9 +186,7 @@ stages:
               artifactName: RobotShop-Docker-Images
               targetPath: "$(Pipeline.Workspace)/DockerImages"
 
-          # --------------------------------------
           # LOAD DOCKER IMAGES
-          # --------------------------------------
 
           - script: |
               set -e
@@ -217,9 +205,7 @@ stages:
 
             displayName: "Load Docker Images"
 
-          # --------------------------------------
           # LOGIN AND TAG IMAGES
-          # --------------------------------------
 
           - script: |
               set -euo pipefail
@@ -266,9 +252,7 @@ stages:
               HARBOR_USERNAME: $(HARBOR_USERNAME)
               HARBOR_PASSWORD: $(HARBOR_PASSWORD)
 
-          # --------------------------------------
           # PUSH ALL IMAGES TO HARBOR
-          # --------------------------------------
 
           - script: |
               set -euo pipefail
@@ -331,16 +315,12 @@ stages:
 
         steps:
 
-          # --------------------------------------
           # CHECKOUT COMPOSE FILE
-          # --------------------------------------
 
           - checkout: self
             displayName: "Checkout Deployment Configuration"
 
-          # --------------------------------------
           # STEP 1 - PREPARE DEPLOYMENT DIRECTORY
-          # --------------------------------------
 
           - task: SSH@0
             displayName: "Prepare Harbor Deployment Directory"
@@ -350,6 +330,8 @@ stages:
               commands: |
                 set -e
 
+                echo "===== PREPARING DEPLOYMENT DIRECTORY ====="
+
                 sudo mkdir -p /opt/robotshop
                 sudo chown ubuntu:ubuntu /opt/robotshop
 
@@ -358,9 +340,7 @@ stages:
 
                 echo "Deployment directory prepared."
 
-          # --------------------------------------
           # STEP 2 - COPY DOCKER COMPOSE FILE
-          # --------------------------------------
 
           - task: CopyFilesOverSSH@0
             displayName: "Copy Docker Compose File to Harbor"
@@ -373,9 +353,7 @@ stages:
               overwrite: true
               failOnEmptySource: true
 
-          # --------------------------------------
           # STEP 3 - VALIDATE COMPOSE CONFIGURATION
-          # --------------------------------------
 
           - task: SSH@0
             displayName: "Validate Robot Shop Compose Configuration"
@@ -393,9 +371,7 @@ stages:
 
                 echo "Compose configuration is valid."
 
-          # --------------------------------------
           # STEP 4 - PULL IMAGES FROM HARBOR
-          # --------------------------------------
 
           - task: SSH@0
             displayName: "Pull Robot Shop Images from Harbor"
@@ -407,13 +383,11 @@ stages:
 
                 echo "===== PULLING ROBOT SHOP IMAGES ====="
 
-                sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml pull
+                sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose --progress plain -f /opt/robotshop/docker-compose.yaml pull 2>&1
 
-                echo "All required images pulled successfully."
+                echo "===== ALL ROBOT SHOP IMAGES PULLED SUCCESSFULLY ====="
 
-          # --------------------------------------
           # STEP 5 - DEPLOY ROBOT SHOP CONTAINERS
-          # --------------------------------------
 
           - task: SSH@0
             displayName: "Start Robot Shop Containers"
@@ -423,15 +397,15 @@ stages:
               commands: |
                 set -e
 
-                echo "===== STARTING ROBOT SHOP ====="
+                echo "======================================"
+                echo "       STARTING ROBOT SHOP"
+                echo "======================================"
 
                 sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml up -d --remove-orphans
 
                 echo "Robot Shop deployment command completed."
 
-          # --------------------------------------
-          # STEP 6 - VERIFY DEPLOYMENT
-          # --------------------------------------
+          # STEP 6 - VERIFY CONTAINER STATUS AND APPLICATION
 
           - task: SSH@0
             displayName: "Verify Robot Shop Deployment"
@@ -441,7 +415,9 @@ stages:
               commands: |
                 set -e
 
-                echo "===== CONTAINER STATUS ====="
+                echo "======================================"
+                echo "       CONTAINER STATUS"
+                echo "======================================"
 
                 sudo env HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml ps
 
@@ -451,9 +427,21 @@ stages:
                 sudo docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
 
                 echo
-                echo "===== APPLICATION CONNECTIVITY ====="
+                echo "===== APPLICATION HEALTH CHECK ====="
 
-                curl -sS --connect-timeout 10 -o /dev/null -w "Robot Shop HTTP Status: %{http_code}\n" http://127.0.0.1:8080/
+                for i in $(seq 1 12)
+                do
+                  STATUS=$(curl -sS --connect-timeout 10 -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/ || true)
 
-                echo
-                echo "Robot Shop deployment verification completed."
+                  echo "Attempt $i: HTTP $STATUS"
+
+                  if [ "$STATUS" = "200" ]; then
+                    echo "Robot Shop application is responding successfully."
+                    exit 0
+                  fi
+
+                  sleep 10
+                done
+
+                echo "ERROR: Robot Shop application did not return HTTP 200."
+                exit 1
