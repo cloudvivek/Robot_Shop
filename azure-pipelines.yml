@@ -13,6 +13,7 @@ pool:
   name: DEVPOOL
 
 stages:
+
   # ==========================================
   # STAGE 1 - TRUFFLEHOG SECRET SCANNING
   # ==========================================
@@ -31,7 +32,10 @@ stages:
             displayName: "Checkout Source Code"
             fetchDepth: 0
 
-          # Verify installation
+          # ==========================================
+          # VERIFY INSTALLATION
+          # ==========================================
+
           - script: |
               set -e
 
@@ -50,7 +54,91 @@ stages:
 
             displayName: "Verify TruffleHog Installation"
 
-          # Execute secret scan
+          # ==========================================
+          # DIAGNOSTIC - CHECK AND SCAN .ENV
+          # ==========================================
+
+          - script: |
+              set -e
+              umask 077
+
+              ENV_FILE="$(Build.SourcesDirectory)/.env"
+              FS_RAW="$(Agent.TempDirectory)/trufflehog-filesystem-raw.jsonl"
+
+              trap 'rm -f "$FS_RAW"' EXIT
+
+              echo "======================================"
+              echo "       CHECKING .ENV FILE"
+              echo "======================================"
+
+              if [ ! -f "$ENV_FILE" ]; then
+                echo "ERROR: .env file not found in checkout."
+                exit 1
+              fi
+
+              echo ".env file exists in agent checkout."
+
+              echo "======================================"
+              echo "       FILESYSTEM SECRET SCAN"
+              echo "======================================"
+
+              set +e
+
+              trufflehog filesystem \
+                "$ENV_FILE" \
+                --json \
+                --no-update \
+                --fail-on-scan-errors \
+                > "$FS_RAW" 2>/dev/null
+
+              FS_EXIT=$?
+
+              set -e
+
+              python3 - "$FS_RAW" <<'PY'
+              import json
+              import sys
+
+              source = sys.argv[1]
+              count = 0
+
+              with open(source, "r") as src:
+                  for line in src:
+                      if not line.strip():
+                          continue
+
+                      try:
+                          finding = json.loads(line)
+                          count += 1
+
+                          print(
+                              "Detector:",
+                              finding.get("DetectorName", "Unknown"),
+                              "| Verified:",
+                              finding.get("Verified", False)
+                          )
+
+                      except json.JSONDecodeError:
+                          continue
+
+              print("--------------------------------------")
+              print("Total filesystem findings:", count)
+              print("Secret values are not displayed.")
+              PY
+
+              if [ "$FS_EXIT" -ne 0 ]; then
+                echo "ERROR: Filesystem scan execution failed."
+                exit "$FS_EXIT"
+              fi
+
+              echo "Filesystem diagnostic completed."
+
+            displayName: "Diagnostic - Scan .env File"
+
+          # ==========================================
+          # GIT HISTORY SECRET SCAN
+          # ==========================================
+
           - script: |
               set -e
               umask 077
@@ -65,7 +153,7 @@ stages:
               trap 'rm -f "$RAW_REPORT"' EXIT
 
               echo "======================================"
-              echo "       STARTING TRUFFLEHOG SCAN"
+              echo "       STARTING GIT HISTORY SCAN"
               echo "======================================"
 
               set +e
@@ -129,26 +217,29 @@ stages:
                       except json.JSONDecodeError:
                           continue
 
-              print("Total findings processed:", count)
+              print("Total Git findings processed:", count)
               print("Sensitive fields excluded from report.")
 
               PY
 
               if [ "$SCAN_EXIT" -ne 0 ]; then
-                echo "ERROR: TruffleHog scan execution failed."
+                echo "ERROR: Git-history scan execution failed."
                 exit "$SCAN_EXIT"
               fi
 
               echo "======================================"
-              echo "       SCAN COMPLETED"
+              echo "       GIT SCAN COMPLETED"
               echo "======================================"
 
-              echo "TruffleHog scan completed successfully."
+              echo "TruffleHog Git scan completed successfully."
               echo "Detected secrets will not fail the pipeline."
 
-            displayName: "Run TruffleHog Secret Scan"
+            displayName: "Run TruffleHog Git History Scan"
 
-          # Publish sanitized report only
+          # ==========================================
+          # PUBLISH SANITIZED REPORT
+          # ==========================================
+
           - task: PublishPipelineArtifact@1
             displayName: "Publish TruffleHog Report"
             condition: always()
