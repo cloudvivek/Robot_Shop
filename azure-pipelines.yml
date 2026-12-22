@@ -1161,3 +1161,116 @@ stages:
               echo "All 10 Robot Shop images verified successfully."
 
             displayName: "Verify All 10 Docker Images"
+  
+        # --------------------------------------
+        # LOGIN TO HARBOR AND TAG ALL IMAGES
+        # --------------------------------------
+
+        - script: |
+            set -euo pipefail
+
+            REGISTRY="172.31.6.131"
+            PROJECT="robotshop"
+            BUILD_TAG="$(Build.BuildId)"
+
+            IMAGES="
+            rs-mongodb
+            rs-catalogue
+            rs-user
+            rs-cart
+            rs-mysql-db
+            rs-shipping
+            rs-ratings
+            rs-payment
+            rs-dispatch
+            rs-web
+            "
+
+            echo "======================================"
+            echo "          HARBOR LOGIN"
+            echo "======================================"
+
+            printf '%s' "$HARBOR_PASSWORD" | docker login "$REGISTRY" \
+              --username "$HARBOR_USERNAME" \
+              --password-stdin
+
+            echo "Harbor login successful."
+
+            echo
+            echo "======================================"
+            echo "       TAGGING ALL 10 IMAGES"
+            echo "======================================"
+
+            for IMAGE in $IMAGES
+            do
+              echo "Tagging: $IMAGE"
+
+              docker tag "${IMAGE}:latest" \
+                "${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
+
+              docker tag "${IMAGE}:latest" \
+                "${REGISTRY}/${PROJECT}/${IMAGE}:latest"
+
+              echo "Tagged: ${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
+              echo "Tagged: ${REGISTRY}/${PROJECT}/${IMAGE}:latest"
+            done
+
+            echo
+            echo "All 10 images tagged successfully."
+
+          displayName: "Login to Harbor and Tag All Images"
+          env:
+            HARBOR_USERNAME: $(HARBOR_USERNAME)
+            HARBOR_PASSWORD: $(HARBOR_PASSWORD)
+
+        # --------------------------------------
+        # PUSH ALL 10 IMAGES TO HARBOR
+        # --------------------------------------
+
+        - script: |
+            set -euo pipefail
+
+            REGISTRY="172.31.6.131"
+            PROJECT="robotshop"
+            BUILD_TAG="$(Build.BuildId)"
+
+            IMAGES="
+            rs-mongodb
+            rs-catalogue
+            rs-user
+            rs-cart
+            rs-mysql-db
+            rs-shipping
+            rs-ratings
+            rs-payment
+            rs-dispatch
+            rs-web
+            "
+
+            trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+
+            echo "======================================"
+            echo "       PUSHING IMAGES TO HARBOR"
+            echo "======================================"
+
+            for IMAGE in $IMAGES
+            do
+              echo
+              echo "--------------------------------------"
+              echo "Pushing: $IMAGE"
+              echo "--------------------------------------"
+
+              docker push "${REGISTRY}/${PROJECT}/${IMAGE}:${BUILD_TAG}"
+
+              docker push "${REGISTRY}/${PROJECT}/${IMAGE}:latest"
+
+              echo "SUCCESS: $IMAGE pushed to Harbor."
+            done
+
+            echo
+            echo "======================================"
+            echo "     ALL IMAGES PUSHED SUCCESSFULLY"
+            echo "======================================"
+
+          displayName: "Push All 10 Images to Harbor"
+  
