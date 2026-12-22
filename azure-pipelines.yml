@@ -13,18 +13,25 @@ pool:
   name: DEVPOOL
 
 stages:
+  # ==========================================
+  # STAGE 1 - TRUFFLEHOG SECRET SCANNING
+  # ==========================================
+
   - stage: TruffleHog
-    displayName: "Stage 1 - Secret Detection"
+    displayName: "Stage 1 - TruffleHog Secret Detection"
 
     jobs:
       - job: TruffleHogScan
         displayName: "TruffleHog Security Scan"
 
         steps:
+
+          # Checkout complete Git history
           - checkout: self
             displayName: "Checkout Source Code"
             fetchDepth: 0
 
+          # Verify installation
           - script: |
               set -e
 
@@ -43,14 +50,19 @@ stages:
 
             displayName: "Verify TruffleHog Installation"
 
+          # Execute secret scan
           - script: |
               set -e
+              umask 077
 
               REPORT_DIR="$(Build.ArtifactStagingDirectory)/TruffleHog"
-              RAW_REPORT="$REPORT_DIR/trufflehog-raw.jsonl"
+              RAW_REPORT="$(Agent.TempDirectory)/trufflehog-raw.jsonl"
               SAFE_REPORT="$REPORT_DIR/trufflehog-report.jsonl"
 
               mkdir -p "$REPORT_DIR"
+              rm -f "$RAW_REPORT"
+
+              trap 'rm -f "$RAW_REPORT"' EXIT
 
               echo "======================================"
               echo "       STARTING TRUFFLEHOG SCAN"
@@ -70,7 +82,7 @@ stages:
               set -e
 
               echo "======================================"
-              echo "       PROCESSING SCAN REPORT"
+              echo "       SANITIZING SCAN REPORT"
               echo "======================================"
 
               python3 - "$RAW_REPORT" "$SAFE_REPORT" <<'PY'
@@ -78,6 +90,23 @@ stages:
               import sys
 
               source, destination = sys.argv[1:3]
+
+              allowed = {
+                  "DetectorName",
+                  "DetectorType",
+                  "DecoderName",
+                  "Verified",
+                  "SourceMetadata",
+                  "SourceID",
+                  "SourceType",
+                  "SourceName",
+                  "SourceVersion",
+                  "Link",
+                  "Entropy",
+                  "Ts",
+                  "VerifiedAt"
+              }
+
               count = 0
 
               with open(source, "r") as src, open(destination, "w") as dst:
@@ -88,35 +117,38 @@ stages:
                       try:
                           finding = json.loads(line)
 
-                          # Remove sensitive values before publishing.
-                          for field in (
-                              "Raw",
-                              "Redacted",
-                              "StructuredData",
-                              "ExtraData"
-                          ):
-                              finding.pop(field, None)
+                          safe_finding = {
+                              key: value
+                              for key, value in finding.items()
+                              if key in allowed
+                          }
 
-                          dst.write(json.dumps(finding) + "\n")
+                          dst.write(json.dumps(safe_finding) + "\n")
                           count += 1
 
                       except json.JSONDecodeError:
                           continue
 
-              print(f"Total findings detected: {count}")
-              print("Sensitive values removed from published report.")
+              print("Total findings processed:", count)
+              print("Sensitive fields excluded from report.")
+
               PY
 
-              if [ "$SCAN_EXIT" -eq 0 ]; then
-                echo "TruffleHog scan completed successfully."
-                echo "Any detected secrets will not fail this stage."
-              else
+              if [ "$SCAN_EXIT" -ne 0 ]; then
                 echo "ERROR: TruffleHog scan execution failed."
                 exit "$SCAN_EXIT"
               fi
 
+              echo "======================================"
+              echo "       SCAN COMPLETED"
+              echo "======================================"
+
+              echo "TruffleHog scan completed successfully."
+              echo "Detected secrets will not fail the pipeline."
+
             displayName: "Run TruffleHog Secret Scan"
 
+          # Publish sanitized report only
           - task: PublishPipelineArtifact@1
             displayName: "Publish TruffleHog Report"
             condition: always()
