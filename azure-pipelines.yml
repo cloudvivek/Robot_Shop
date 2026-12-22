@@ -1,3 +1,4 @@
+
 trigger:
   branches:
     include:
@@ -317,3 +318,125 @@ stages:
             env:
               AWS_ACCESS_KEY_ID: $(AWS-ACCESS-KEY-ID)
               AWS_SECRET_ACCESS_KEY: $(AWS-SECRET-ACCESS-KEY)
+
+
+  # ==========================================
+  # STAGE 3 - OPENGREP SAST SCANNING
+  # ==========================================
+
+  - stage: OpenGrep
+    displayName: "Stage 3 - OpenGrep SAST Security Scan"
+    dependsOn: KeyVault
+    condition: succeeded()
+
+    jobs:
+      - job: OpenGrepScan
+        displayName: "OpenGrep Source Code Analysis"
+
+        steps:
+
+          # VERIFY OPENGREP INSTALLATION
+
+          - script: |
+              set -e
+
+              echo "======================================"
+              echo "       OPENGREP INFORMATION"
+              echo "======================================"
+
+              echo "Agent User:"
+              whoami
+
+              echo "OpenGrep Version:"
+              opengrep --version
+
+              echo "Installation Path:"
+              which opengrep
+
+            displayName: "Verify OpenGrep Installation"
+
+          # RUN SAST SCAN
+
+          - script: |
+              set -u
+
+              REPORT_DIR="$(Build.ArtifactStagingDirectory)/OpenGrep"
+              REPORT_FILE="$REPORT_DIR/opengrep-report.json"
+
+              mkdir -p "$REPORT_DIR"
+              rm -f "$REPORT_FILE"
+
+              echo "======================================"
+              echo "       OPENGREP SAST SCAN"
+              echo "======================================"
+
+              echo "Scanning Robot Shop source code..."
+              echo "Using default OpenGrep security rules."
+
+              SCAN_EXIT=0
+
+              opengrep scan \
+                --config auto \
+                --json \
+                --output "$REPORT_FILE" \
+                "$(Build.SourcesDirectory)" || SCAN_EXIT=$?
+
+              if [ "$SCAN_EXIT" -ne 0 ]; then
+                echo "ERROR: OpenGrep scan execution failed."
+                exit "$SCAN_EXIT"
+              fi
+
+              if [ ! -s "$REPORT_FILE" ]; then
+                echo "ERROR: OpenGrep report was not generated."
+                exit 1
+              fi
+
+              echo "======================================"
+              echo "       OPENGREP SCAN SUMMARY"
+              echo "======================================"
+
+              python3 - "$REPORT_FILE" <<'PY'
+              import json
+              import sys
+
+              with open(sys.argv[1]) as report:
+                  data = json.load(report)
+
+              results = data.get("results", [])
+
+              print("Total findings:", len(results))
+              print("Errors:", len(data.get("errors", [])))
+
+              severity_count = {}
+
+              for finding in results:
+                  severity = finding.get("extra", {}).get(
+                      "severity", "UNKNOWN"
+                  )
+                  severity_count[severity] = (
+                      severity_count.get(severity, 0) + 1
+                  )
+
+              for severity, count in sorted(severity_count.items()):
+                  print(f"{severity}: {count}")
+
+              print("--------------------------------------")
+              print("OpenGrep scan completed.")
+              print("Security findings do not automatically fail the pipeline.")
+              PY
+
+              echo "======================================"
+              echo "       OPENGREP SCAN COMPLETED"
+              echo "======================================"
+
+            displayName: "Run OpenGrep SAST Scan"
+
+          # PUBLISH OPENGREP REPORT
+
+          - task: PublishPipelineArtifact@1
+            displayName: "Publish OpenGrep SAST Report"
+            condition: always()
+            inputs:
+              targetPath: "$(Build.ArtifactStagingDirectory)/OpenGrep"
+              artifact: "OpenGrep-Report"
+              publishLocation: "pipeline"
