@@ -552,6 +552,32 @@ stages:
             displayName: "Verify Snyk Installation"
 
 
+          # INSTALL NODE.JS 14 FOR APPLICATION DEPENDENCIES
+
+          - task: NodeTool@0
+            displayName: "Install Node.js 14 for Application Dependencies"
+            inputs:
+              versionSpec: "14.x"
+              checkLatest: false
+
+          - script: |
+              set -e
+
+              echo "======================================"
+              echo "       NODE.JS 14 VERIFICATION"
+              echo "======================================"
+
+              echo "Node version:"
+              node --version
+
+              echo "NPM version:"
+              npm --version
+
+              echo "Node.js 14 is ready for dependency installation."
+
+            displayName: "Verify Node.js 14"
+
+
           # INSTALL NODE.JS DEPENDENCIES
 
           - script: |
@@ -563,10 +589,10 @@ stages:
               echo "       NODE.JS DEPENDENCY SETUP"
               echo "======================================"
 
-              echo "Node version:"
+              echo "Using Node.js:"
               node --version
 
-              echo "NPM version:"
+              echo "Using NPM:"
               npm --version
 
               for project in cart user catalogue
@@ -625,7 +651,7 @@ stages:
             displayName: "Install Python Dependencies"
 
 
-          # RUN SNYK OPEN SOURCE SCAN
+          # RUN SNYK OPEN SOURCE SCAN AND MONITOR
 
           - script: |
               set -u
