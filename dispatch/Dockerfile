@@ -2,9 +2,11 @@ FROM golang:1.23
 
 WORKDIR /go/src/app
 
-COPY *.go .
+COPY *.go ./
 
-RUN go mod init dispatch && go get
-RUN go install
+RUN go mod init dispatch && \
+    go mod tidy
 
-CMD dispatch
+RUN go build -o dispatch .
+
+CMD ["./dispatch"]
