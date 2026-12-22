@@ -1273,3 +1273,104 @@ stages:
               echo "======================================"
 
             displayName: "Push All 10 Images to Harbor"
+
+
+  # ==========================================
+  # STAGE 8 - DEPLOY ROBOT SHOP ON HARBOR EC2
+  # ==========================================
+
+  - stage: Deploy
+    displayName: "Stage 8 - Deploy Robot Shop on Harbor Server"
+    dependsOn: DockerBuild
+    condition: succeeded()
+
+    jobs:
+      - job: DeployRobotShop
+        displayName: "Deploy Robot Shop Containers"
+
+        steps:
+
+          - task: SSH@0
+            displayName: "Prepare Harbor Deployment Directory"
+            inputs:
+              sshEndpoint: "sc-harbor-deploy"
+              runOptions: "commands"
+              commands: |
+                set -e
+                sudo mkdir -p /opt/robotshop
+                sudo chown ubuntu:ubuntu /opt/robotshop
+                docker --version
+                docker compose version
+                echo "Deployment directory prepared."
+
+          - task: CopyFilesOverSSH@0
+            displayName: "Copy Docker Compose File to Harbor"
+            inputs:
+              sshEndpoint: "sc-harbor-deploy"
+              sourceFolder: "$(Build.SourcesDirectory)"
+              contents: "docker-compose.yaml"
+              targetFolder: "/opt/robotshop"
+              cleanTargetFolder: false
+              overwrite: true
+              failOnEmptySource: true
+
+          - task: SSH@0
+            displayName: "Validate Robot Shop Compose Configuration"
+            inputs:
+              sshEndpoint: "sc-harbor-deploy"
+              runOptions: "commands"
+              commands: |
+                set -e
+                cd /opt/robotshop
+                export HARBOR_REGISTRY="172.31.6.131"
+                export IMAGE_TAG="$(Build.BuildId)"
+                docker compose -f docker-compose.yaml config -q
+                echo "Compose configuration is valid."
+
+          - task: SSH@0
+            displayName: "Pull Robot Shop Images from Harbor"
+            inputs:
+              sshEndpoint: "sc-harbor-deploy"
+              runOptions: "commands"
+              commands: |
+                set -e
+                cd /opt/robotshop
+                export HARBOR_REGISTRY="172.31.6.131"
+                export IMAGE_TAG="$(Build.BuildId)"
+                docker compose -f docker-compose.yaml pull
+                echo "All required images pulled successfully."
+
+          - task: SSH@0
+            displayName: "Start Robot Shop Containers"
+            inputs:
+              sshEndpoint: "sc-harbor-deploy"
+              runOptions: "commands"
+              commands: |
+                set -e
+                cd /opt/robotshop
+                export HARBOR_REGISTRY="172.31.6.131"
+                export IMAGE_TAG="$(Build.BuildId)"
+                docker compose -f docker-compose.yaml up -d --remove-orphans
+                echo "Robot Shop deployment command completed."
+
+          - task: SSH@0
+            displayName: "Verify Robot Shop Deployment"
+            inputs:
+              sshEndpoint: "sc-harbor-deploy"
+              runOptions: "commands"
+              commands: |
+                set -e
+                cd /opt/robotshop
+                export HARBOR_REGISTRY="172.31.6.131"
+                export IMAGE_TAG="$(Build.BuildId)"
+
+                echo "===== CONTAINER STATUS ====="
+                docker compose ps
+
+                echo
+                echo "===== APPLICATION CONNECTIVITY ====="
+                curl -sS --connect-timeout 10 -o /dev/null \
+                  -w "Robot Shop HTTP Status: %{http_code}\n" \
+                  http://127.0.0.1:8080/
+
+                echo "Robot Shop deployment verification completed."
