@@ -27,17 +27,13 @@ stages:
 
         steps:
 
-          # ==========================================
           # CHECKOUT COMPLETE GIT HISTORY
-          # ==========================================
 
           - checkout: self
             displayName: "Checkout Source Code"
             fetchDepth: 0
 
-          # ==========================================
           # VERIFY INSTALLATION
-          # ==========================================
 
           - script: |
               set -e
@@ -57,9 +53,7 @@ stages:
 
             displayName: "Verify TruffleHog Installation"
 
-          # ==========================================
           # FILESYSTEM + GIT HISTORY SCAN
-          # ==========================================
 
           - script: |
               set -u
@@ -78,15 +72,12 @@ stages:
 
               rm -f "$FS_RAW" "$GIT_RAW" "$SAFE_REPORT"
 
-              # Always remove raw scanner output.
               trap 'rm -rf "$RAW_DIR"' EXIT
 
               FS_EXIT=0
               GIT_EXIT=0
 
-              # ======================================
               # FILESYSTEM SCAN
-              # ======================================
 
               echo "======================================"
               echo "       FILESYSTEM SECRET SCAN"
@@ -112,9 +103,7 @@ stages:
                 echo "ERROR: Filesystem scan execution failed."
               fi
 
-              # ======================================
               # GIT HISTORY SCAN
-              # ======================================
 
               echo "======================================"
               echo "       GIT HISTORY SECRET SCAN"
@@ -133,9 +122,7 @@ stages:
                 echo "ERROR: Git history scan execution failed."
               fi
 
-              # ======================================
               # SANITIZE AND COMBINE REPORTS
-              # ======================================
 
               echo "======================================"
               echo "       SANITIZING REPORTS"
@@ -148,7 +135,6 @@ stages:
 
               fs_file, git_file, output_file = sys.argv[1:4]
 
-              # Only these top-level fields are permitted.
               allowed_fields = {
                   "DetectorName",
                   "DetectorType",
@@ -163,7 +149,6 @@ stages:
                   "VerifiedAt"
               }
 
-              # Keep only non-secret location metadata.
               allowed_metadata_keys = {
                   "Data",
                   "Git",
@@ -249,12 +234,9 @@ stages:
               print("Secret values excluded from report.")
               print("Sensitive metadata excluded from report.")
               print("Combined sanitized report generated.")
-
               PY
 
-              # ======================================
               # CHECK SCANNER EXECUTION STATUS
-              # ======================================
 
               if [ "$FS_EXIT" -ne 0 ] || [ "$GIT_EXIT" -ne 0 ]; then
                 echo "One or more TruffleHog scans failed."
@@ -270,9 +252,7 @@ stages:
 
             displayName: "Run Filesystem and Git History Scans"
 
-          # ==========================================
           # PUBLISH SANITIZED REPORT
-          # ==========================================
 
           - task: PublishPipelineArtifact@1
             displayName: "Publish TruffleHog Report"
@@ -281,3 +261,60 @@ stages:
               targetPath: "$(Build.ArtifactStagingDirectory)/TruffleHog"
               artifact: "TruffleHog-Report"
               publishLocation: "pipeline"
+
+
+  # ==========================================
+  # STAGE 2 - AZURE KEY VAULT
+  # ==========================================
+
+  - stage: KeyVault
+    displayName: "Stage 2 - Retrieve Secrets from Azure Key Vault"
+    dependsOn: TruffleHog
+    condition: succeeded()
+
+    jobs:
+      - job: RetrieveSecrets
+        displayName: "Retrieve AWS Credentials"
+
+        steps:
+
+          # RETRIEVE SECRETS FROM KEY VAULT
+
+          - task: AzureKeyVault@2
+            displayName: "Fetch AWS Credentials from Key Vault"
+            inputs:
+              azureSubscription: "YOUR-AZURE-SERVICE-CONNECTION"
+              KeyVaultName: "kv-robotshop-demo"
+              SecretsFilter: "AWS-ACCESS-KEY-ID,AWS-SECRET-ACCESS-KEY"
+              RunAsPreJob: false
+
+          # MAP KEY VAULT SECRETS TO ENVIRONMENT VARIABLES
+
+          - script: |
+              set -eu
+
+              echo "======================================"
+              echo "       KEY VAULT SECRET CHECK"
+              echo "======================================"
+
+              if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+                echo "ERROR: AWS_ACCESS_KEY_ID was not retrieved."
+                exit 1
+              fi
+
+              if [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+                echo "ERROR: AWS_SECRET_ACCESS_KEY was not retrieved."
+                exit 1
+              fi
+
+              echo "AWS Access Key ID: Retrieved successfully"
+              echo "AWS Secret Access Key: Retrieved successfully"
+
+              echo "======================================"
+              echo "       KEY VAULT CHECK COMPLETED"
+              echo "======================================"
+
+            displayName: "Verify Key Vault Secrets"
+            env:
+              AWS_ACCESS_KEY_ID: $(AWS-ACCESS-KEY-ID)
+              AWS_SECRET_ACCESS_KEY: $(AWS-SECRET-ACCESS-KEY)
