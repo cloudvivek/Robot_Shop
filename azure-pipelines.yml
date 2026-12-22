@@ -1335,14 +1335,11 @@ stages:
               commands: |
                 set -e
 
-                export HARBOR_REGISTRY="172.31.6.131"
-                export IMAGE_TAG="$(Build.BuildId)"
-
                 echo "===== VALIDATING COMPOSE FILE ====="
 
                 ls -lh /opt/robotshop/docker-compose.yaml
 
-                docker compose -f /opt/robotshop/docker-compose.yaml config -q
+                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml config -q
 
                 echo "Compose configuration is valid."
 
@@ -1358,12 +1355,9 @@ stages:
               commands: |
                 set -e
 
-                export HARBOR_REGISTRY="172.31.6.131"
-                export IMAGE_TAG="$(Build.BuildId)"
-
                 echo "===== PULLING ROBOT SHOP IMAGES ====="
 
-                docker compose -f /opt/robotshop/docker-compose.yaml pull
+                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml pull
 
                 echo "All required images pulled successfully."
 
@@ -1379,12 +1373,9 @@ stages:
               commands: |
                 set -e
 
-                export HARBOR_REGISTRY="172.31.6.131"
-                export IMAGE_TAG="$(Build.BuildId)"
-
                 echo "===== STARTING ROBOT SHOP ====="
 
-                docker compose -f /opt/robotshop/docker-compose.yaml up -d --remove-orphans
+                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml up -d --remove-orphans
 
                 echo "Robot Shop deployment command completed."
 
@@ -1400,12 +1391,9 @@ stages:
               commands: |
                 set -e
 
-                export HARBOR_REGISTRY="172.31.6.131"
-                export IMAGE_TAG="$(Build.BuildId)"
-
                 echo "===== CONTAINER STATUS ====="
 
-                docker compose -f /opt/robotshop/docker-compose.yaml ps
+                HARBOR_REGISTRY=172.31.6.131 IMAGE_TAG=$(Build.BuildId) docker compose -f /opt/robotshop/docker-compose.yaml ps
 
                 echo
                 echo "===== DOCKER IMAGE INVENTORY ====="
