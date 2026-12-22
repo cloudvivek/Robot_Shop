@@ -1273,9 +1273,6 @@ stages:
               echo "======================================"
 
             displayName: "Push All 10 Images to Harbor"
-
-
-
   # ==========================================
   # STAGE 8 - DEPLOY ROBOT SHOP ON HARBOR EC2
   # ==========================================
@@ -1345,9 +1342,7 @@ stages:
 
                 ls -lh /opt/robotshop/docker-compose.yaml
 
-                docker compose \
-                  -f /opt/robotshop/docker-compose.yaml \
-                  config -q
+                docker compose -f /opt/robotshop/docker-compose.yaml config -q
 
                 echo "Compose configuration is valid."
 
@@ -1368,9 +1363,7 @@ stages:
 
                 echo "===== PULLING ROBOT SHOP IMAGES ====="
 
-                docker compose \
-                  -f /opt/robotshop/docker-compose.yaml \
-                  pull
+                docker compose -f /opt/robotshop/docker-compose.yaml pull
 
                 echo "All required images pulled successfully."
 
@@ -1391,9 +1384,7 @@ stages:
 
                 echo "===== STARTING ROBOT SHOP ====="
 
-                docker compose \
-                  -f /opt/robotshop/docker-compose.yaml \
-                  up -d --remove-orphans
+                docker compose -f /opt/robotshop/docker-compose.yaml up -d --remove-orphans
 
                 echo "Robot Shop deployment command completed."
 
@@ -1414,23 +1405,17 @@ stages:
 
                 echo "===== CONTAINER STATUS ====="
 
-                docker compose \
-                  -f /opt/robotshop/docker-compose.yaml \
-                  ps
+                docker compose -f /opt/robotshop/docker-compose.yaml ps
 
                 echo
                 echo "===== DOCKER IMAGE INVENTORY ====="
 
-                docker images \
-                  --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
+                docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.ID}}"
 
                 echo
                 echo "===== APPLICATION CONNECTIVITY ====="
 
-                curl -sS --connect-timeout 10 \
-                  -o /dev/null \
-                  -w "Robot Shop HTTP Status: %{http_code}\n" \
-                  http://127.0.0.1:8080/
+                curl -sS --connect-timeout 10 -o /dev/null -w "Robot Shop HTTP Status: %{http_code}\n" http://127.0.0.1:8080/
 
                 echo
                 echo "Robot Shop deployment verification completed."
