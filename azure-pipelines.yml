@@ -485,10 +485,6 @@ stages:
 
         steps:
 
-          # --------------------------------------
-          # VERIFY SNYK
-          # --------------------------------------
-
           - script: |
               set -e
 
@@ -501,11 +497,6 @@ stages:
               which snyk
 
             displayName: "Verify Snyk Installation"
-
-
-          # --------------------------------------
-          # NODE.JS 14
-          # --------------------------------------
 
           - task: NodeTool@0
             displayName: "Select Node.js 14"
@@ -523,11 +514,6 @@ stages:
               npm --version
 
             displayName: "Verify Node.js and NPM"
-
-
-          # --------------------------------------
-          # INSTALL NODE DEPENDENCIES
-          # --------------------------------------
 
           - script: |
               set -e
@@ -552,11 +538,6 @@ stages:
               echo "All Node.js dependencies prepared."
 
             displayName: "Prepare All Node.js Projects"
-
-
-          # --------------------------------------
-          # INSTALL PYTHON DEPENDENCIES
-          # --------------------------------------
 
           - script: |
               set -e
@@ -592,11 +573,6 @@ stages:
 
             displayName: "Prepare All Python Projects"
 
-
-          # --------------------------------------
-          # PREPARE MAVEN PROJECT
-          # --------------------------------------
-
           - script: |
               set -e
 
@@ -619,11 +595,6 @@ stages:
               echo "Shipping Maven dependency resolution completed."
 
             displayName: "Prepare Shipping Maven Dependencies"
-
-
-          # --------------------------------------
-          # PREPARE COMPOSER PROJECT
-          # --------------------------------------
 
           - script: |
               set -e
@@ -663,11 +634,6 @@ stages:
 
             displayName: "Prepare Ratings Composer Dependencies"
 
-
-          # --------------------------------------
-          # DISCOVER ALL DEPENDENCY MANIFESTS
-          # --------------------------------------
-
           - script: |
               set -e
 
@@ -705,11 +671,6 @@ stages:
               echo "7. ratings/html - Composer"
 
             displayName: "Inventory Repository Dependency Projects"
-
-
-          # --------------------------------------
-          # SNYK TEST - ALL PROJECTS
-          # --------------------------------------
 
           - script: |
               set -u
@@ -806,11 +767,6 @@ stages:
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
 
-
-          # --------------------------------------
-          # SNYK MONITOR - DASHBOARD
-          # --------------------------------------
-
           - script: |
               set -u
 
@@ -847,11 +803,6 @@ stages:
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
 
-
-          # --------------------------------------
-          # PUBLISH SNYK REPORT
-          # --------------------------------------
-
           - task: PublishPipelineArtifact@1
             displayName: "Publish Snyk JSON Report"
             condition: always()
@@ -859,3 +810,143 @@ stages:
               targetPath: "$(Build.ArtifactStagingDirectory)/Snyk"
               artifact: "Snyk-Report"
               publishLocation: "pipeline"
+
+
+  # ==========================================
+  # STAGE 6 - BUILD ROBOT SHOP DOCKER IMAGES
+  # ==========================================
+
+  - stage: DockerBuild
+    displayName: "Stage 6 - Build Robot Shop Docker Images"
+    dependsOn: Snyk
+    condition: succeeded()
+
+    jobs:
+      - job: BuildImages
+        displayName: "Build All 10 Docker Images"
+
+        steps:
+
+          - checkout: self
+            displayName: "Checkout Source Code"
+
+          # --------------------------------------
+          # VERIFY DOCKER
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              echo "======================================"
+              echo "          DOCKER INFORMATION"
+              echo "======================================"
+
+              whoami
+              docker --version
+              docker info
+
+            displayName: "Verify Docker Installation"
+
+          # --------------------------------------
+          # BUILD ALL 10 IMAGES
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              ROOT="$(Build.SourcesDirectory)"
+
+              cd "$ROOT"
+
+              echo "======================================"
+              echo "       ROBOT SHOP IMAGE BUILD"
+              echo "======================================"
+
+              echo "Building MongoDB..."
+              docker build -t rs-mongodb:latest ./mongo
+
+              echo "Building Catalogue..."
+              docker build -t rs-catalogue:latest ./catalogue
+
+              echo "Building User..."
+              docker build -t rs-user:latest ./user
+
+              echo "Building Cart..."
+              docker build -t rs-cart:latest ./cart
+
+              echo "Building MySQL..."
+              docker build -t rs-mysql-db:latest ./mysql
+
+              echo "Building Shipping..."
+              docker build -t rs-shipping:latest ./shipping
+
+              echo "Building Ratings..."
+              docker build -t rs-ratings:latest ./ratings
+
+              echo "Building Payment..."
+              docker build -t rs-payment:latest ./payment
+
+              echo "Building Dispatch..."
+              docker build -t rs-dispatch:latest ./dispatch
+
+              echo "Building Web..."
+
+              docker build \
+                --build-arg KEY="${INSTANA_AGENT_KEY:-}" \
+                -t rs-web:latest \
+                ./web
+
+              echo "======================================"
+              echo "       ALL BUILDS COMPLETED"
+              echo "======================================"
+
+            displayName: "Build 10 Robot Shop Images"
+            env:
+              INSTANA_AGENT_KEY: $(INSTANA_AGENT_KEY)
+
+          # --------------------------------------
+          # VERIFY ALL IMAGES
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              echo "======================================"
+              echo "       VERIFY DOCKER IMAGES"
+              echo "======================================"
+
+              IMAGES="
+              rs-mongodb
+              rs-catalogue
+              rs-user
+              rs-cart
+              rs-mysql-db
+              rs-shipping
+              rs-ratings
+              rs-payment
+              rs-dispatch
+              rs-web
+              "
+
+              for IMAGE in $IMAGES
+              do
+                if docker image inspect "${IMAGE}:latest" >/dev/null 2>&1
+                then
+                  echo "SUCCESS: ${IMAGE}:latest"
+                else
+                  echo "FAILED: ${IMAGE}:latest"
+                  exit 1
+                fi
+              done
+
+              echo
+              echo "======================================"
+              echo "       FINAL IMAGE INVENTORY"
+              echo "======================================"
+
+              docker images
+
+              echo
+              echo "All 10 Robot Shop images verified successfully."
+
+            displayName: "Verify All 10 Docker Images"
