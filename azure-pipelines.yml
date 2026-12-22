@@ -27,13 +27,9 @@ stages:
 
         steps:
 
-          # CHECKOUT COMPLETE GIT HISTORY
-
           - checkout: self
             displayName: "Checkout Source Code"
             fetchDepth: 0
-
-          # VERIFY INSTALLATION
 
           - script: |
               set -e
@@ -52,8 +48,6 @@ stages:
               which trufflehog
 
             displayName: "Verify TruffleHog Installation"
-
-          # FILESYSTEM + GIT HISTORY SCAN
 
           - script: |
               set -u
@@ -236,8 +230,6 @@ stages:
               print("Combined sanitized report generated.")
               PY
 
-              # CHECK SCANNER EXECUTION STATUS
-
               if [ "$FS_EXIT" -ne 0 ] || [ "$GIT_EXIT" -ne 0 ]; then
                 echo "One or more TruffleHog scans failed."
                 exit 1
@@ -251,8 +243,6 @@ stages:
               echo "Secret findings do not fail the pipeline."
 
             displayName: "Run Filesystem and Git History Scans"
-
-          # PUBLISH SANITIZED REPORT
 
           - task: PublishPipelineArtifact@1
             displayName: "Publish TruffleHog Report"
@@ -278,8 +268,6 @@ stages:
 
         steps:
 
-          # RETRIEVE SECRETS FROM KEY VAULT
-
           - task: AzureKeyVault@2
             displayName: "Fetch AWS Credentials from Key Vault"
             inputs:
@@ -287,8 +275,6 @@ stages:
               KeyVaultName: "kv-robotshop-demo"
               SecretsFilter: "AWS-ACCESS-KEY-ID,AWS-SECRET-ACCESS-KEY"
               RunAsPreJob: false
-
-          # MAP KEY VAULT SECRETS TO ENVIRONMENT VARIABLES
 
           - script: |
               set -eu
@@ -335,8 +321,6 @@ stages:
 
         steps:
 
-          # VERIFY OPENGREP INSTALLATION
-
           - script: |
               set -e
 
@@ -354,8 +338,6 @@ stages:
               which opengrep
 
             displayName: "Verify OpenGrep Installation"
-
-          # RUN SAST SCAN
 
           - script: |
               set -u
@@ -431,12 +413,124 @@ stages:
 
             displayName: "Run OpenGrep SAST Scan"
 
-          # PUBLISH OPENGREP REPORT
-
           - task: PublishPipelineArtifact@1
             displayName: "Publish OpenGrep SAST Report"
             condition: always()
             inputs:
               targetPath: "$(Build.ArtifactStagingDirectory)/OpenGrep"
               artifact: "OpenGrep-Report"
+              publishLocation: "pipeline"
+
+
+  # ==========================================
+  # STAGE 4 - GRYPE VULNERABILITY SCANNING
+  # ==========================================
+
+  - stage: Grype
+    displayName: "Stage 4 - Grype Vulnerability Scan"
+    dependsOn: OpenGrep
+    condition: succeeded()
+
+    jobs:
+      - job: GrypeScan
+        displayName: "Grype Filesystem Vulnerability Scan"
+
+        steps:
+
+          # VERIFY GRYPE INSTALLATION
+
+          - script: |
+              set -e
+
+              echo "======================================"
+              echo "          GRYPE INFORMATION"
+              echo "======================================"
+
+              echo "Agent User:"
+              whoami
+
+              echo "Grype Version:"
+              grype version
+
+              echo "Installation Path:"
+              which grype
+
+            displayName: "Verify Grype Installation"
+
+          # RUN GRYPE SCAN
+
+          - script: |
+              set -e
+
+              REPORT_DIR="$(Build.ArtifactStagingDirectory)/Grype"
+              REPORT_FILE="$REPORT_DIR/grype-report.json"
+
+              mkdir -p "$REPORT_DIR"
+              rm -f "$REPORT_FILE"
+
+              echo "======================================"
+              echo "       GRYPE VULNERABILITY SCAN"
+              echo "======================================"
+
+              echo "Scanning Robot Shop source directory..."
+              echo "Grype will identify packages and vulnerabilities."
+
+              grype "dir:$(Build.SourcesDirectory)" \
+                --output json \
+                --file "$REPORT_FILE"
+
+              if [ ! -s "$REPORT_FILE" ]; then
+                echo "ERROR: Grype JSON report was not generated."
+                exit 1
+              fi
+
+              echo "======================================"
+              echo "          GRYPE SCAN SUMMARY"
+              echo "======================================"
+
+              python3 - "$REPORT_FILE" <<'PY'
+              import json
+              import sys
+
+              with open(sys.argv[1]) as report:
+                  data = json.load(report)
+
+              matches = data.get("matches", [])
+
+              print("Total vulnerabilities:", len(matches))
+
+              severity_count = {}
+
+              for match in matches:
+                  severity = (
+                      match.get("vulnerability", {})
+                      .get("severity", "UNKNOWN")
+                  )
+
+                  severity_count[severity] = (
+                      severity_count.get(severity, 0) + 1
+                  )
+
+              for severity, count in sorted(severity_count.items()):
+                  print(f"{severity}: {count}")
+
+              print("--------------------------------------")
+              print("Grype scan completed.")
+              print("Vulnerability findings do not automatically fail the pipeline.")
+              PY
+
+              echo "======================================"
+              echo "       GRYPE SCAN COMPLETED"
+              echo "======================================"
+
+            displayName: "Run Grype Vulnerability Scan"
+
+          # PUBLISH GRYPE JSON REPORT
+
+          - task: PublishPipelineArtifact@1
+            displayName: "Publish Grype JSON Report"
+            condition: always()
+            inputs:
+              targetPath: "$(Build.ArtifactStagingDirectory)/Grype"
+              artifact: "Grype-Report"
               publishLocation: "pipeline"
