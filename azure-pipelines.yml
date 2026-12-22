@@ -55,28 +55,28 @@ stages:
             displayName: "Verify TruffleHog Installation"
 
           # ==========================================
-          # DIAGNOSTIC - CHECK AND SCAN .ENV
+          # FILESYSTEM SCAN - DEV ENVIRONMENT
           # ==========================================
 
           - script: |
               set -e
               umask 077
 
-              ENV_FILE="$(Build.SourcesDirectory)/.env"
+              ENV_FILE="$(Build.SourcesDirectory)/dev-env/dev.env"
               FS_RAW="$(Agent.TempDirectory)/trufflehog-filesystem-raw.jsonl"
 
               trap 'rm -f "$FS_RAW"' EXIT
 
               echo "======================================"
-              echo "       CHECKING .ENV FILE"
+              echo "       CHECKING DEV ENV FILE"
               echo "======================================"
 
               if [ ! -f "$ENV_FILE" ]; then
-                echo "ERROR: .env file not found in checkout."
+                echo "ERROR: dev-env/dev.env not found in checkout."
                 exit 1
               fi
 
-              echo ".env file exists in agent checkout."
+              echo "dev-env/dev.env exists in agent checkout."
 
               echo "======================================"
               echo "       FILESYSTEM SECRET SCAN"
@@ -131,9 +131,9 @@ stages:
                 exit "$FS_EXIT"
               fi
 
-              echo "Filesystem diagnostic completed."
+              echo "Filesystem scan completed successfully."
 
-            displayName: "Diagnostic - Scan .env File"
+            displayName: "Filesystem Scan - dev-env/dev.env"
 
           # ==========================================
           # GIT HISTORY SECRET SCAN
