@@ -79,8 +79,6 @@ stages:
                 exit 1
               fi
 
-              echo "Scanning dev-env/dev.env"
-
               trufflehog filesystem \
                 "$ENV_FILE" \
                 --json \
@@ -210,14 +208,10 @@ stages:
                               except json.JSONDecodeError:
                                   continue
 
-              print("--------------------------------------")
               print("Filesystem findings:", filesystem_count)
               print("Git history findings:", git_count)
               print("Total findings:", total)
-              print("--------------------------------------")
               print("Secret values excluded from report.")
-              print("Sensitive metadata excluded from report.")
-              print("Combined sanitized report generated.")
               PY
 
               if [ "$FS_EXIT" -ne 0 ] || [ "$GIT_EXIT" -ne 0 ]; then
@@ -225,11 +219,7 @@ stages:
                 exit 1
               fi
 
-              echo "======================================"
-              echo "       TRUFFLEHOG SCAN COMPLETED"
-              echo "======================================"
-
-              echo "Both scans completed successfully."
+              echo "Both TruffleHog scans completed successfully."
               echo "Secret findings do not fail the pipeline."
 
             displayName: "Run Filesystem and Git History Scans"
@@ -285,9 +275,7 @@ stages:
               echo "AWS Access Key ID: Retrieved successfully"
               echo "AWS Secret Access Key: Retrieved successfully"
 
-              echo "======================================"
-              echo "       KEY VAULT CHECK COMPLETED"
-              echo "======================================"
+              echo "KEY VAULT CHECK COMPLETED"
 
             displayName: "Verify Key Vault Secrets"
             env:
@@ -312,10 +300,6 @@ stages:
           - script: |
               set -e
 
-              echo "======================================"
-              echo "       OPENGREP INFORMATION"
-              echo "======================================"
-
               echo "Agent User:"
               whoami
 
@@ -336,12 +320,7 @@ stages:
               mkdir -p "$REPORT_DIR"
               rm -f "$REPORT_FILE"
 
-              echo "======================================"
-              echo "       OPENGREP SAST SCAN"
-              echo "======================================"
-
               echo "Scanning Robot Shop source code..."
-              echo "Using default OpenGrep security rules."
 
               SCAN_EXIT=0
 
@@ -361,10 +340,6 @@ stages:
                 exit 1
               fi
 
-              echo "======================================"
-              echo "       OPENGREP SCAN SUMMARY"
-              echo "======================================"
-
               python3 - "$REPORT_FILE" <<'PY'
               import json
               import sys
@@ -383,6 +358,7 @@ stages:
                   severity = finding.get("extra", {}).get(
                       "severity", "UNKNOWN"
                   )
+
                   severity_count[severity] = (
                       severity_count.get(severity, 0) + 1
                   )
@@ -390,14 +366,9 @@ stages:
               for severity, count in sorted(severity_count.items()):
                   print(f"{severity}: {count}")
 
-              print("--------------------------------------")
               print("OpenGrep scan completed.")
               print("Security findings do not automatically fail the pipeline.")
               PY
-
-              echo "======================================"
-              echo "       OPENGREP SCAN COMPLETED"
-              echo "======================================"
 
             displayName: "Run OpenGrep SAST Scan"
 
@@ -427,10 +398,6 @@ stages:
           - script: |
               set -e
 
-              echo "======================================"
-              echo "          GRYPE INFORMATION"
-              echo "======================================"
-
               echo "Agent User:"
               whoami
 
@@ -451,10 +418,6 @@ stages:
               mkdir -p "$REPORT_DIR"
               rm -f "$REPORT_FILE"
 
-              echo "======================================"
-              echo "       GRYPE VULNERABILITY SCAN"
-              echo "======================================"
-
               echo "Scanning Robot Shop source directory..."
 
               grype "dir:$(Build.SourcesDirectory)" \
@@ -465,10 +428,6 @@ stages:
                 echo "ERROR: Grype JSON report was not generated."
                 exit 1
               fi
-
-              echo "======================================"
-              echo "          GRYPE SCAN SUMMARY"
-              echo "======================================"
 
               python3 - "$REPORT_FILE" <<'PY'
               import json
@@ -496,14 +455,9 @@ stages:
               for severity, count in sorted(severity_count.items()):
                   print(f"{severity}: {count}")
 
-              print("--------------------------------------")
               print("Grype scan completed.")
               print("Vulnerability findings do not automatically fail the pipeline.")
               PY
-
-              echo "======================================"
-              echo "       GRYPE SCAN COMPLETED"
-              echo "======================================"
 
             displayName: "Run Grype Vulnerability Scan"
 
@@ -517,21 +471,23 @@ stages:
 
 
   # ==========================================
-  # STAGE 5 - SNYK OPEN SOURCE SCANNING
+  # STAGE 5 - SNYK REPOSITORY-WIDE SCANNING
   # ==========================================
 
   - stage: Snyk
-    displayName: "Stage 5 - Snyk Dependency Vulnerability Scan"
+    displayName: "Stage 5 - Snyk Repository-Wide Dependency Scan"
     dependsOn: Grype
     condition: succeeded()
 
     jobs:
       - job: SnykScan
-        displayName: "Snyk Open Source Dependency Analysis"
+        displayName: "Snyk Full Repository Dependency Analysis"
 
         steps:
 
-          # VERIFY SNYK INSTALLATION
+          # --------------------------------------
+          # VERIFY SNYK
+          # --------------------------------------
 
           - script: |
               set -e
@@ -540,22 +496,19 @@ stages:
               echo "          SNYK INFORMATION"
               echo "======================================"
 
-              echo "Agent User:"
               whoami
-
-              echo "Snyk Version:"
               snyk --version
-
-              echo "Installation Path:"
               which snyk
 
             displayName: "Verify Snyk Installation"
 
 
-          # INSTALL NODE.JS 14 FOR APPLICATION DEPENDENCIES
+          # --------------------------------------
+          # NODE.JS 14
+          # --------------------------------------
 
           - task: NodeTool@0
-            displayName: "Install Node.js 14 for Application Dependencies"
+            displayName: "Select Node.js 14"
             inputs:
               versionSpec: "14.x"
               checkLatest: false
@@ -563,58 +516,52 @@ stages:
           - script: |
               set -e
 
-              echo "======================================"
-              echo "       NODE.JS 14 VERIFICATION"
-              echo "======================================"
-
               echo "Node version:"
               node --version
 
               echo "NPM version:"
               npm --version
 
-              echo "Node.js 14 is ready for dependency installation."
-
-            displayName: "Verify Node.js 14"
+            displayName: "Verify Node.js and NPM"
 
 
-          # INSTALL NODE.JS DEPENDENCIES
+          # --------------------------------------
+          # INSTALL NODE DEPENDENCIES
+          # --------------------------------------
 
           - script: |
               set -e
 
-              cd "$(Build.SourcesDirectory)"
+              ROOT="$(Build.SourcesDirectory)"
 
               echo "======================================"
               echo "       NODE.JS DEPENDENCY SETUP"
               echo "======================================"
 
-              echo "Using Node.js:"
-              node --version
-
-              echo "Using NPM:"
-              npm --version
-
-              for project in cart user catalogue
+              for project in cart catalogue user
               do
-                echo "Installing dependencies for $project..."
+                echo "--------------------------------------"
+                echo "Installing dependencies: $project"
+                echo "--------------------------------------"
 
-                cd "$(Build.SourcesDirectory)/$project"
+                cd "$ROOT/$project"
 
                 npm install --no-audit --no-fund
               done
 
-              echo "Node.js dependencies installed successfully."
+              echo "All Node.js dependencies prepared."
 
-            displayName: "Install Node.js Dependencies"
+            displayName: "Prepare All Node.js Projects"
 
 
+          # --------------------------------------
           # INSTALL PYTHON DEPENDENCIES
+          # --------------------------------------
 
           - script: |
               set -e
 
-              cd "$(Build.SourcesDirectory)"
+              ROOT="$(Build.SourcesDirectory)"
 
               echo "======================================"
               echo "       PYTHON DEPENDENCY SETUP"
@@ -622,39 +569,152 @@ stages:
 
               python3 --version
 
-              echo "Creating isolated Python virtual environment..."
+              python3 -m venv "$ROOT/.snyk-venv"
 
-              python3 -m venv .snyk-venv
-
-              PYTHON=".snyk-venv/bin/python"
-
-              echo "Checking pip availability..."
+              PYTHON="$ROOT/.snyk-venv/bin/python"
 
               "$PYTHON" -m pip --version
 
-              echo "Upgrading Python packaging tools..."
+              "$PYTHON" -m pip install \
+                --upgrade pip setuptools wheel
 
-              "$PYTHON" -m pip install --upgrade pip setuptools wheel
-
-              echo "Installing load-gen dependencies..."
+              echo "Preparing load-gen..."
 
               "$PYTHON" -m pip install \
-                -r load-gen/requirements.txt
+                -r "$ROOT/load-gen/requirements.txt"
 
-              echo "Installing payment dependencies..."
+              echo "Preparing payment..."
 
               "$PYTHON" -m pip install \
-                -r payment/requirements.txt
+                -r "$ROOT/payment/requirements.txt"
 
-              echo "Python dependencies installed successfully."
+              echo "Python dependencies prepared."
 
-            displayName: "Install Python Dependencies"
+            displayName: "Prepare All Python Projects"
 
 
-          # RUN SNYK OPEN SOURCE SCAN
+          # --------------------------------------
+          # PREPARE MAVEN PROJECT
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              ROOT="$(Build.SourcesDirectory)"
+
+              echo "======================================"
+              echo "       MAVEN DEPENDENCY SETUP"
+              echo "======================================"
+
+              java -version
+              mvn -version
+
+              echo "Resolving shipping Maven dependencies..."
+
+              mvn -B \
+                -f "$ROOT/shipping/pom.xml" \
+                dependency:tree \
+                -DskipTests
+
+              echo "Shipping Maven dependency resolution completed."
+
+            displayName: "Prepare Shipping Maven Dependencies"
+
+
+          # --------------------------------------
+          # PREPARE COMPOSER PROJECT
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              ROOT="$(Build.SourcesDirectory)"
+              PHP_DIR="$ROOT/ratings/html"
+
+              echo "======================================"
+              echo "       COMPOSER DEPENDENCY SETUP"
+              echo "======================================"
+
+              php --version
+              composer --version
+
+              cd "$PHP_DIR"
+
+              echo "Validating Composer manifest..."
+
+              composer validate --no-check-publish
+
+              echo "Generating temporary Composer lockfile..."
+
+              composer update \
+                --no-install \
+                --no-interaction \
+                --ignore-platform-req=php \
+                --no-scripts \
+                --no-plugins
+
+              if [ ! -s "$PHP_DIR/composer.lock" ]; then
+                echo "ERROR: Composer lockfile was not generated."
+                exit 1
+              fi
+
+              echo "Temporary Composer lockfile generated."
+              echo "It will not be committed to the repository."
+
+            displayName: "Prepare Ratings Composer Dependencies"
+
+
+          # --------------------------------------
+          # DISCOVER ALL DEPENDENCY MANIFESTS
+          # --------------------------------------
+
+          - script: |
+              set -e
+
+              ROOT="$(Build.SourcesDirectory)"
+
+              echo "======================================"
+              echo "       DEPENDENCY MANIFEST INVENTORY"
+              echo "======================================"
+
+              find "$ROOT" \
+                -type d \( \
+                  -name node_modules \
+                  -o -name .git \
+                  -o -name .snyk-venv \
+                  -o -name vendor \
+                  -o -name target \
+                \) -prune -o \
+                -type f \( \
+                  -name package.json \
+                  -o -name requirements.txt \
+                  -o -name pom.xml \
+                  -o -name composer.json \
+                \) -print | sort
+
+              echo "======================================"
+              echo "       EXPECTED PROJECTS"
+              echo "======================================"
+
+              echo "1. cart - Node.js"
+              echo "2. catalogue - Node.js"
+              echo "3. user - Node.js"
+              echo "4. load-gen - Python"
+              echo "5. payment - Python"
+              echo "6. shipping - Maven"
+              echo "7. ratings/html - Composer"
+
+            displayName: "Inventory Repository Dependency Projects"
+
+
+          # --------------------------------------
+          # SNYK TEST - ALL PROJECTS
+          # --------------------------------------
 
           - script: |
               set -u
+
+              ROOT="$(Build.SourcesDirectory)"
 
               REPORT_DIR="$(Build.ArtifactStagingDirectory)/Snyk"
               REPORT_FILE="$REPORT_DIR/snyk-report.json"
@@ -663,33 +723,31 @@ stages:
               rm -f "$REPORT_FILE"
 
               echo "======================================"
-              echo "       SNYK OPEN SOURCE SCAN"
+              echo "       SNYK REPOSITORY-WIDE SCAN"
               echo "======================================"
 
-              echo "Scanning all supported dependency projects..."
-              echo "Authentication is provided using SNYK_TOKEN."
+              echo "Scanning all supported dependency manifests."
+              echo "Detection depth: 10"
 
               SCAN_EXIT=0
 
               snyk test \
                 --all-projects \
+                --detection-depth=10 \
                 --json-file-output="$REPORT_FILE" \
-                "$(Build.SourcesDirectory)" || SCAN_EXIT=$?
-
-              # EXIT CODE 1 MEANS VULNERABILITIES WERE FOUND.
-              # THIS IS NON-BLOCKING.
+                "$ROOT" || SCAN_EXIT=$?
 
               if [ "$SCAN_EXIT" -eq 1 ]; then
-                echo "WARNING: Snyk detected dependency vulnerabilities."
-                echo "Vulnerability findings will not fail the pipeline."
+                echo "WARNING: Snyk found dependency vulnerabilities."
+                echo "Findings are non-blocking."
 
               elif [ "$SCAN_EXIT" -ne 0 ]; then
                 echo "ERROR: Snyk scan execution failed."
-                echo "Snyk exit code: $SCAN_EXIT"
+                echo "Exit code: $SCAN_EXIT"
                 exit "$SCAN_EXIT"
 
               else
-                echo "Snyk completed. No vulnerabilities found."
+                echo "Snyk scan completed without reported vulnerabilities."
               fi
 
               if [ ! -s "$REPORT_FILE" ]; then
@@ -698,7 +756,7 @@ stages:
               fi
 
               echo "======================================"
-              echo "          SNYK SCAN SUMMARY"
+              echo "       SNYK SCAN SUMMARY"
               echo "======================================"
 
               python3 - "$REPORT_FILE" <<'PY'
@@ -710,7 +768,6 @@ stages:
 
               projects = data if isinstance(data, list) else [data]
 
-              total_projects = len(projects)
               total_vulnerabilities = 0
               severity_count = {}
 
@@ -718,7 +775,10 @@ stages:
                   if not isinstance(project, dict):
                       continue
 
-                  vulnerabilities = project.get("vulnerabilities", [])
+                  vulnerabilities = project.get(
+                      "vulnerabilities", []
+                  )
+
                   total_vulnerabilities += len(vulnerabilities)
 
                   for vulnerability in vulnerabilities:
@@ -730,75 +790,67 @@ stages:
                           severity_count.get(severity, 0) + 1
                       )
 
-              print("Projects scanned:", total_projects)
+              print("Project result entries:", len(projects))
               print("Total vulnerabilities:", total_vulnerabilities)
 
               for severity, count in sorted(severity_count.items()):
                   print(f"{severity}: {count}")
 
               print("--------------------------------------")
-              print("Snyk dependency scan completed.")
-              print("Vulnerability findings are non-blocking.")
+              print("Detailed results are in snyk-report.json")
               PY
 
-              echo "======================================"
-              echo "       SNYK SCAN COMPLETED"
-              echo "======================================"
+              echo "Snyk repository scan completed."
 
-            displayName: "Run Snyk Open Source Scan"
+            displayName: "Scan All Repository Dependencies"
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
 
 
-          # ==========================================
-          # UPLOAD PROJECTS TO SNYK DASHBOARD
-          # ==========================================
+          # --------------------------------------
+          # SNYK MONITOR - DASHBOARD
+          # --------------------------------------
 
           - script: |
               set -u
 
+              ROOT="$(Build.SourcesDirectory)"
+
               echo "======================================"
-              echo "       SNYK PROJECT MONITORING"
+              echo "       SNYK DASHBOARD MONITOR"
               echo "======================================"
 
-              echo "Attempting to upload dependency snapshots..."
-              echo "This step is separate from the Snyk vulnerability scan."
+              echo "Uploading all discovered dependency projects..."
 
               MONITOR_EXIT=0
 
               snyk monitor \
                 --all-projects \
-                "$(Build.SourcesDirectory)" || MONITOR_EXIT=$?
+                --detection-depth=10 \
+                "$ROOT" || MONITOR_EXIT=$?
 
               if [ "$MONITOR_EXIT" -ne 0 ]; then
-                echo "======================================"
-                echo "       SNYK MONITOR WARNING"
-                echo "======================================"
-
-                echo "Snyk dashboard upload did not complete successfully."
+                echo "WARNING: Snyk dashboard monitoring failed."
                 echo "Monitor exit code: $MONITOR_EXIT"
-                echo "The pipeline will continue."
-                echo "Please check the Snyk CLI output above."
+                echo "Please inspect the Snyk CLI output."
 
               else
-                echo "======================================"
-                echo "       SNYK MONITOR COMPLETED"
-                echo "======================================"
-
-                echo "Project snapshots uploaded successfully."
-                echo "Check your Snyk dashboard."
+                echo "Snyk monitoring completed successfully."
+                echo "Check the Snyk dashboard for monitored projects."
               fi
 
               echo "======================================"
-              echo "       SNYK STAGE COMPLETED"
+              echo "       MONITOR STEP COMPLETED"
               echo "======================================"
 
-            displayName: "Upload Projects to Snyk Dashboard"
+            displayName: "Monitor All Projects in Snyk Dashboard"
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
 
 
-          # PUBLISH SNYK JSON REPORT
+          # --------------------------------------
+          # PUBLISH SNYK REPORT
+          # --------------------------------------
 
           - task: PublishPipelineArtifact@1
             displayName: "Publish Snyk JSON Report"
