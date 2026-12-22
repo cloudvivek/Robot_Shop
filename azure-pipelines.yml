@@ -71,8 +71,6 @@ stages:
               FS_EXIT=0
               GIT_EXIT=0
 
-              # FILESYSTEM SCAN
-
               echo "======================================"
               echo "       FILESYSTEM SECRET SCAN"
               echo "======================================"
@@ -97,8 +95,6 @@ stages:
                 echo "ERROR: Filesystem scan execution failed."
               fi
 
-              # GIT HISTORY SCAN
-
               echo "======================================"
               echo "       GIT HISTORY SECRET SCAN"
               echo "======================================"
@@ -115,8 +111,6 @@ stages:
               else
                 echo "ERROR: Git history scan execution failed."
               fi
-
-              # SANITIZE AND COMBINE REPORTS
 
               echo "======================================"
               echo "       SANITIZING REPORTS"
@@ -437,8 +431,6 @@ stages:
 
         steps:
 
-          # VERIFY GRYPE INSTALLATION
-
           - script: |
               set -e
 
@@ -457,8 +449,6 @@ stages:
 
             displayName: "Verify Grype Installation"
 
-          # RUN GRYPE SCAN
-
           - script: |
               set -e
 
@@ -473,7 +463,6 @@ stages:
               echo "======================================"
 
               echo "Scanning Robot Shop source directory..."
-              echo "Grype will identify packages and vulnerabilities."
 
               grype "dir:$(Build.SourcesDirectory)" \
                 --output json \
@@ -525,12 +514,149 @@ stages:
 
             displayName: "Run Grype Vulnerability Scan"
 
-          # PUBLISH GRYPE JSON REPORT
-
           - task: PublishPipelineArtifact@1
             displayName: "Publish Grype JSON Report"
             condition: always()
             inputs:
               targetPath: "$(Build.ArtifactStagingDirectory)/Grype"
               artifact: "Grype-Report"
+              publishLocation: "pipeline"
+
+
+  # ==========================================
+  # STAGE 5 - SNYK OPEN SOURCE SCANNING
+  # ==========================================
+
+  - stage: Snyk
+    displayName: "Stage 5 - Snyk Dependency Vulnerability Scan"
+    dependsOn: Grype
+    condition: succeeded()
+
+    jobs:
+      - job: SnykScan
+        displayName: "Snyk Open Source Dependency Analysis"
+
+        steps:
+
+          # VERIFY SNYK INSTALLATION
+
+          - script: |
+              set -e
+
+              echo "======================================"
+              echo "          SNYK INFORMATION"
+              echo "======================================"
+
+              echo "Agent User:"
+              whoami
+
+              echo "Snyk Version:"
+              snyk --version
+
+              echo "Installation Path:"
+              which snyk
+
+            displayName: "Verify Snyk Installation"
+
+          # RUN SNYK OPEN SOURCE SCAN
+
+          - script: |
+              set -u
+
+              REPORT_DIR="$(Build.ArtifactStagingDirectory)/Snyk"
+              REPORT_FILE="$REPORT_DIR/snyk-report.json"
+
+              mkdir -p "$REPORT_DIR"
+              rm -f "$REPORT_FILE"
+
+              echo "======================================"
+              echo "       SNYK OPEN SOURCE SCAN"
+              echo "======================================"
+
+              echo "Scanning all supported dependency projects..."
+              echo "Authentication is provided using SNYK_TOKEN."
+
+              SCAN_EXIT=0
+
+              snyk test \
+                --all-projects \
+                --json-file-output="$REPORT_FILE" \
+                "$(Build.SourcesDirectory)" || SCAN_EXIT=$?
+
+              # EXIT CODE 1 MEANS VULNERABILITIES WERE FOUND.
+              # THIS IS NOT A SCANNER EXECUTION FAILURE.
+
+              if [ "$SCAN_EXIT" -eq 1 ]; then
+                echo "Snyk completed. Vulnerabilities were found."
+              elif [ "$SCAN_EXIT" -ne 0 ]; then
+                echo "ERROR: Snyk scan execution failed."
+                echo "Snyk exit code: $SCAN_EXIT"
+                exit "$SCAN_EXIT"
+              else
+                echo "Snyk completed. No vulnerabilities found."
+              fi
+
+              if [ ! -s "$REPORT_FILE" ]; then
+                echo "ERROR: Snyk JSON report was not generated."
+                exit 1
+              fi
+
+              echo "======================================"
+              echo "          SNYK SCAN SUMMARY"
+              echo "======================================"
+
+              python3 - "$REPORT_FILE" <<'PY'
+              import json
+              import sys
+
+              with open(sys.argv[1]) as report:
+                  data = json.load(report)
+
+              # --all-projects may produce multiple project results.
+              projects = data if isinstance(data, list) else [data]
+
+              total_projects = len(projects)
+              total_vulnerabilities = 0
+              severity_count = {}
+
+              for project in projects:
+                  vulnerabilities = project.get("vulnerabilities", [])
+                  total_vulnerabilities += len(vulnerabilities)
+
+                  for vulnerability in vulnerabilities:
+                      severity = vulnerability.get(
+                          "severity", "unknown"
+                      ).upper()
+
+                      severity_count[severity] = (
+                          severity_count.get(severity, 0) + 1
+                      )
+
+              print("Projects scanned:", total_projects)
+              print("Total vulnerabilities:", total_vulnerabilities)
+
+              for severity, count in sorted(severity_count.items()):
+                  print(f"{severity}: {count}")
+
+              print("--------------------------------------")
+              print("Snyk scan completed.")
+              print("Vulnerability findings do not automatically fail the pipeline.")
+              PY
+
+              echo "======================================"
+              echo "          SNYK SCAN COMPLETED"
+              echo "======================================"
+
+            displayName: "Run Snyk Open Source Scan"
+            env:
+              SNYK_TOKEN: $(SNYK_TOKEN)
+
+          # PUBLISH SNYK JSON REPORT
+
+          - task: PublishPipelineArtifact@1
+            displayName: "Publish Snyk JSON Report"
+            condition: always()
+            inputs:
+              targetPath: "$(Build.ArtifactStagingDirectory)/Snyk"
+              artifact: "Snyk-Report"
               publishLocation: "pipeline"
