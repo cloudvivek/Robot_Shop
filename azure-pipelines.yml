@@ -651,7 +651,7 @@ stages:
             displayName: "Install Python Dependencies"
 
 
-          # RUN SNYK OPEN SOURCE SCAN AND MONITOR
+          # RUN SNYK OPEN SOURCE SCAN
 
           - script: |
               set -u
@@ -676,12 +676,18 @@ stages:
                 --json-file-output="$REPORT_FILE" \
                 "$(Build.SourcesDirectory)" || SCAN_EXIT=$?
 
+              # EXIT CODE 1 MEANS VULNERABILITIES WERE FOUND.
+              # THIS IS NON-BLOCKING.
+
               if [ "$SCAN_EXIT" -eq 1 ]; then
-                echo "Snyk completed. Vulnerabilities were found."
+                echo "WARNING: Snyk detected dependency vulnerabilities."
+                echo "Vulnerability findings will not fail the pipeline."
+
               elif [ "$SCAN_EXIT" -ne 0 ]; then
                 echo "ERROR: Snyk scan execution failed."
                 echo "Snyk exit code: $SCAN_EXIT"
                 exit "$SCAN_EXIT"
+
               else
                 echo "Snyk completed. No vulnerabilities found."
               fi
@@ -731,19 +737,32 @@ stages:
                   print(f"{severity}: {count}")
 
               print("--------------------------------------")
-              print("Snyk scan completed.")
-              print("Vulnerability findings do not automatically fail the pipeline.")
+              print("Snyk dependency scan completed.")
+              print("Vulnerability findings are non-blocking.")
               PY
 
-              # ==========================================
-              # UPLOAD PROJECTS TO SNYK DASHBOARD
-              # ==========================================
+              echo "======================================"
+              echo "       SNYK SCAN COMPLETED"
+              echo "======================================"
+
+            displayName: "Run Snyk Open Source Scan"
+            env:
+              SNYK_TOKEN: $(SNYK_TOKEN)
+
+
+          # ==========================================
+          # UPLOAD PROJECTS TO SNYK DASHBOARD
+          # ==========================================
+
+          - script: |
+              set -u
 
               echo "======================================"
               echo "       SNYK PROJECT MONITORING"
               echo "======================================"
 
-              echo "Uploading dependency snapshots to Snyk..."
+              echo "Attempting to upload dependency snapshots..."
+              echo "This step is separate from the Snyk vulnerability scan."
 
               MONITOR_EXIT=0
 
@@ -752,23 +771,29 @@ stages:
                 "$(Build.SourcesDirectory)" || MONITOR_EXIT=$?
 
               if [ "$MONITOR_EXIT" -ne 0 ]; then
-                echo "ERROR: Snyk project monitoring failed."
+                echo "======================================"
+                echo "       SNYK MONITOR WARNING"
+                echo "======================================"
+
+                echo "Snyk dashboard upload did not complete successfully."
                 echo "Monitor exit code: $MONITOR_EXIT"
-                exit "$MONITOR_EXIT"
+                echo "The pipeline will continue."
+                echo "Please check the Snyk CLI output above."
+
+              else
+                echo "======================================"
+                echo "       SNYK MONITOR COMPLETED"
+                echo "======================================"
+
+                echo "Project snapshots uploaded successfully."
+                echo "Check your Snyk dashboard."
               fi
 
               echo "======================================"
-              echo "       SNYK MONITOR COMPLETED"
+              echo "       SNYK STAGE COMPLETED"
               echo "======================================"
 
-              echo "Project snapshots uploaded successfully."
-              echo "Check your Snyk dashboard for monitored projects."
-
-              echo "======================================"
-              echo "          SNYK SCAN COMPLETED"
-              echo "======================================"
-
-            displayName: "Run Snyk Scan and Upload Projects"
+            displayName: "Upload Projects to Snyk Dashboard"
             env:
               SNYK_TOKEN: $(SNYK_TOKEN)
 
