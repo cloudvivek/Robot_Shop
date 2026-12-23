@@ -3,5 +3,3 @@
 *-private.*
 vendor/
 Gopkg.lock
-.env
-dev-env/dev.env
